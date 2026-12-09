@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 )
 
 //go:embed defaultprompt.md
@@ -150,4 +151,80 @@ func Append(body []byte, systemPrompt string) []byte {
 		return body
 	}
 	return out
+}
+
+// MoveSystemToUser 把 system/developer 文本搬进首条 user 消息，并用 Degraded
+// 替换 system。用途是 11-128 渠道校验的请求级抢救：上游按 system 内容做指纹
+// 匹配，同一段文本换到 user 通道通常可以通过，账号本身不需要冷却或换号。
+//
+// 保守返回 (nil,false)：无 system/developer 文本、没有 user 消息，或首条 user
+// 不是纯文本 content 时，调用方继续走原错误处理。
+func MoveSystemToUser(body []byte) ([]byte, bool) {
+	if len(body) == 0 {
+		return nil, false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return nil, false
+	}
+	msgs, ok := obj["messages"].([]any)
+	if !ok || len(msgs) == 0 {
+		return nil, false
+	}
+	var sysTexts []string
+	firstUser := -1
+	for i, m := range msgs {
+		mm, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := mm["role"].(string)
+		switch role {
+		case "system", "developer":
+			if s, ok := mm["content"].(string); ok && s != "" {
+				sysTexts = append(sysTexts, s)
+			}
+		case "user":
+			if firstUser < 0 {
+				firstUser = i
+			}
+		}
+	}
+	if len(sysTexts) == 0 || firstUser < 0 {
+		return nil, false
+	}
+	um, ok := msgs[firstUser].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	userText, ok := um["content"].(string)
+	if !ok {
+		return nil, false
+	}
+
+	// system 文本在前、原 user 内容在后，保持设定先于用户输入的语义顺序。
+	moved := strings.Join(sysTexts, "\n\n") + "\n\n" + userText
+	rewritten := make([]any, 0, len(msgs)-len(sysTexts)+1)
+	rewritten = append(rewritten, map[string]any{"role": "system", "content": Degraded})
+	for i, m := range msgs {
+		mm, ok := m.(map[string]any)
+		if !ok {
+			rewritten = append(rewritten, m)
+			continue
+		}
+		role, _ := mm["role"].(string)
+		if role == "system" || role == "developer" {
+			continue
+		}
+		if i == firstUser {
+			mm["content"] = moved
+		}
+		rewritten = append(rewritten, mm)
+	}
+	obj["messages"] = rewritten
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
 }

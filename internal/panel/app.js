@@ -13,6 +13,15 @@ let refTimer = null;
 let mdFilter = { q: '', realm: '', cap: '', effort: '', promo: '', sort: 'default' };
 let mdAll = [], mdProbes = {}, mdProbeOf = () => undefined;
 let mdLocks = [], mdRecent = [];
+const LS_MD_VERIFY = 'wb2api.mdverify.v1';
+function loadModelVerifyStore() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LS_MD_VERIFY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (e) { return {}; }
+}
+let mdVerify = loadModelVerifyStore();
+let mdVerifyBusy = false, mdShowUnavailable = false, mdBaseNote = '';
 let reqFilter = { q: '', outcome: '' };
 let reqEntries = [];
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
@@ -647,7 +656,7 @@ async function loadModels() {
     const [d, pr, st, rm] = await Promise.all([
       api('models'),
       api('model_probes').catch(() => ({})),
-      api('status').catch(() => ({})),
+      api('overview').catch(() => ({})),
       api('request_metrics').catch(() => ({})),
     ]);
     mdAll = d.models || [];
@@ -664,12 +673,92 @@ async function loadModels() {
     const probeKeys = Object.keys(mdProbes);
     mdProbeOf = id => mdProbes[id] || mdProbes[probeKeys.find(k => k.endsWith(':' + id))];
     const hit = mdAll.filter(m => mdProbeOf(m.id)).length;
-    $('mdNote').textContent = mdAll.length + ' 个模型 · 已刷新降级缓存' + (hit ? ' · ' + hit + ' 个有实测上限' : '');
+    mdBaseNote = mdAll.length + ' 个模型 · 已刷新降级缓存' + (hit ? ' · ' + hit + ' 个有实测上限' : '');
+    $('btnVerifyGlobal').disabled = mdVerifyBusy;
     renderModels();
   } catch (e) {
     mdAll = [];
     tb.innerHTML = '<tr><td colspan="7"><div class="empty">' + esc(e.message) + '</div></td></tr>';
     $('mdCount').textContent = '';
+  }
+}
+
+function saveModelVerifyStore() {
+  try { localStorage.setItem(LS_MD_VERIFY, JSON.stringify(mdVerify)); } catch (e) { /* 本地存储不可用时仅保留本次会话结果 */ }
+}
+
+// verifyGlobalModels 逐个真实调用 global 模型；验证完成后默认折叠所有未通过的模型。
+// 两个 worker 与 global 在途上限对齐，避免验证动作本身触发上游 WAF 风控。
+async function verifyGlobalModels() {
+  if (mdVerifyBusy) return;
+  const targets = mdAll.filter(m => String((m && m.id) || '').startsWith('global:'));
+  if (!targets.length) { toast('当前没有可验证的国际域模型', 'warn'); return; }
+
+  const btn = $('btnVerifyGlobal');
+  const refreshBtn = $('btnModels');
+  mdVerifyBusy = true;
+  mdShowUnavailable = false;
+  btn.disabled = true;
+  refreshBtn.disabled = true;
+  let done = 0, okCount = 0, badCount = 0, aborted = false, cursor = 0;
+  const next = {};
+  mdVerify = {};
+  renderModels();
+
+  const runOne = async () => {
+    while (!aborted) {
+      const i = cursor++;
+      if (i >= targets.length) return;
+      const m = targets[i];
+      let v;
+      try {
+        const r = await api('models/verify', {
+          method: 'POST',
+          body: JSON.stringify({ model: m.id }),
+        });
+        v = {
+          available: !!r.available,
+          kind: r.kind || '',
+          status: Number(r.status || 0),
+          attempts: Number(r.attempts || 0),
+          reason: r.reason || '',
+          tested_at: r.tested_at || new Date().toISOString(),
+        };
+      } catch (e) {
+        v = {
+          available: false, kind: 'probe_error', status: 0, attempts: 0,
+          reason: e.message || '验证请求失败', tested_at: new Date().toISOString(),
+        };
+        if (/密钥无效|密钥未填写/.test(String(e.message || ''))) aborted = true;
+      }
+      next[m.id] = v;
+      mdVerify = Object.assign({}, next);
+      done++;
+      if (v.available) okCount++; else badCount++;
+      btn.textContent = '验证中 ' + done + '/' + targets.length;
+      renderModels();
+    }
+  };
+
+  try {
+    await Promise.all([runOne(), runOne()]);
+  } finally {
+    mdVerifyBusy = false;
+    mdVerify = Object.assign({}, next);
+    saveModelVerifyStore();
+    mdShowUnavailable = false;
+    btn.disabled = false;
+    refreshBtn.disabled = false;
+    btn.textContent = '验证国际模型';
+    renderModels();
+  }
+
+  if (aborted) {
+    toast('验证已中止：密钥无效或未填写', 'err');
+  } else if (!done) {
+    toast('没有执行任何验证', 'warn');
+  } else {
+    toast('验证完成：' + okCount + ' 个可用，' + badCount + ' 个不可用并已折叠', badCount ? 'warn' : 'ok');
   }
 }
 
@@ -730,14 +819,32 @@ function mdSortList(list, f) {
   return out;
 }
 
-// mdAvailabilityOf 合成 Global 模型当前可用性：模型锁优先于最近请求结果。
+// mdAvailabilityOf 合成 Global 模型当前可用性：显式验证优先，其次模型锁与最近请求结果。
 // 只返回有真实本地证据的状态；目录中存在但从未请求过的模型标为“待验证”，
 // 避免把“上游列出了模型”误当成“当前账号有权限”。
-function mdAvailabilityOf(m, locks, recent) {
+function mdAvailabilityOf(m, locks, recent, verified) {
   const id = String((m && m.id) || '');
   if (!id.startsWith('global:')) return null;
   locks = Array.isArray(locks) ? locks : mdLocks;
   recent = Array.isArray(recent) ? recent : mdRecent;
+  const verifyStore = verified || (typeof mdVerify === 'undefined' ? {} : mdVerify);
+  const vr = verifyStore[id];
+  if (vr) {
+    const when = vr.tested_at ? new Date(vr.tested_at).toLocaleString('zh-CN', { hour12: false }) : '';
+    const stamp = when ? ' · 验证于 ' + when : '';
+    if (vr.available) {
+      return { key: 'ok', label: '可用', cls: 'ok', tip: '国际域真实对话验证成功' + stamp };
+    }
+    const reason = String(vr.reason || '').trim();
+    const detail = reason ? '；' + reason : '';
+    if (vr.kind === 'denied') return { key: 'denied', label: '无权限', cls: 'bad', tip: '账号类型不支持该国际域模型' + detail + stamp };
+    if (vr.kind === 'missing') return { key: 'missing', label: '上游无此模型', cls: 'bad', tip: '国际域目录残留，真实请求返回模型不存在' + detail + stamp };
+    if (vr.kind === 'unsupported') return { key: 'unsupported', label: '不支持对话', cls: 'bad', tip: '该模型不能通过对话接口调用' + detail + stamp };
+    if (vr.kind === 'rate') return { key: 'rate', label: '限流', cls: 'warn', tip: '国际域验证遇到限流' + detail + stamp };
+    if (vr.kind === 'upstream') return { key: 'upstream', label: '上游错误', cls: 'bad', tip: '国际域验证遇到上游错误' + detail + stamp };
+    if (vr.kind === 'no_account') return { key: 'no_account', label: '无可用账号', cls: 'mute', tip: '没有健康的 global 账号可执行验证' + detail + stamp };
+    return { key: 'failed', label: '验证不可用', cls: 'bad', tip: '国际域真实对话验证未通过' + detail + stamp };
+  }
   const bare = id.slice('global:'.length);
   const lock = locks.find(r => r && r.realm === 'global' && r.model === bare);
   if (lock) {
@@ -785,6 +892,27 @@ function mdAvailabilityOf(m, locks, recent) {
     tip: '尚无模型锁或近期真实请求记录；目录存在不代表当前账号有权限' };
 }
 
+// mdPartitionUnavailable 把已验证不可用的 global 模型从主列表拆出。
+// expanded=true 时仍显示它们，但保留折叠行供用户再次收起。
+function mdPartitionUnavailable(list, verified, expanded) {
+  const store = verified || (typeof mdVerify === 'undefined' ? {} : mdVerify);
+  const unavailable = (list || []).filter(m => {
+    const id = String((m && m.id) || '');
+    return id.startsWith('global:') && store[id] && store[id].available === false;
+  });
+  if (expanded) return { visible: (list || []).slice(), unavailable: unavailable };
+  const hidden = new Set(unavailable.map(m => String(m.id || '')));
+  return { visible: (list || []).filter(m => !hidden.has(String(m.id || ''))), unavailable: unavailable };
+}
+
+function mdFoldRowHtml(count, expanded) {
+  if (!count) return '';
+  const action = expanded ? '收起' : '显示';
+  return '<tr class="md-fold"><td colspan="7"><button type="button" data-md-unavailable="' +
+    (expanded ? 'hide' : 'show') + '"><span>已折叠 ' + count + ' 个不可用国际域模型</span>' +
+    '<span class="note">' + action + '</span></button></td></tr>';
+}
+
 function mdAvailabilityTag(m) {
   const av = mdAvailabilityOf(m);
   if (!av) return '';
@@ -816,16 +944,21 @@ function mdRowHtml(m, pr) {
 function renderModels() {
   const tb = $('mdBody');
   const list = mdSortList(mdAll.filter(m => mdMatch(m)));
-  if (!list.length) {
+  const part = mdPartitionUnavailable(list, mdVerify, mdShowUnavailable);
+  if (!part.visible.length && !part.unavailable.length) {
     tb.innerHTML = '<tr><td colspan="7"><div class="empty">没有符合当前筛选条件的模型</div></td></tr>';
   } else {
-    tb.innerHTML = list.map(m => mdRowHtml(m, mdProbeOf(m.id))).join('');
+    tb.innerHTML = part.visible.map(m => mdRowHtml(m, mdProbeOf(m.id))).join('') +
+      mdFoldRowHtml(part.unavailable.length, mdShowUnavailable);
   }
   const filtered = list.length !== mdAll.length;
+  const folded = mdShowUnavailable ? 0 : part.unavailable.length;
   $('mdCount').textContent = !mdAll.length ? ''
+    : folded ? '显示 ' + part.visible.length + ' / ' + mdAll.length + ' 个模型 · 已折叠 ' + folded + ' 个不可用'
     : filtered ? '命中 ' + list.length + ' / ' + mdAll.length + ' 个模型'
     : mdAll.length + ' 个模型';
   $('mdCount').className = filtered ? 'note src-off' : 'note';
+  $('mdNote').textContent = mdBaseNote;
 }
 
 function resetModelFilter() {
@@ -848,6 +981,13 @@ for (const [id, key] of [['mdRealm', 'realm'], ['mdCap', 'cap'], ['mdEffort', 'e
 }
 $('mdReset').onclick = resetModelFilter;
 $('btnModels').onclick = loadModels;
+$('btnVerifyGlobal').onclick = verifyGlobalModels;
+$('mdBody').onclick = ev => {
+  const b = ev.target.closest('button[data-md-unavailable]');
+  if (!b) return;
+  mdShowUnavailable = b.dataset.mdUnavailable === 'show';
+  renderModels();
+};
 
 /* ── 日志（频道：全部/任务/对话/系统） ─────────────────────────────── */
 let logCh = 'all';

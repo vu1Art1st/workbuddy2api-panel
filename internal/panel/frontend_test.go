@@ -505,6 +505,61 @@ process.stdout.write(JSON.stringify({
 	}
 }
 
+// 显式验证结果优先于旧模型锁/最近请求，并默认把验证不可用的 global 模型折叠出主列表。
+func TestAppJSModelVerificationFold(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; model verification test skipped")
+	}
+	script := `const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const start = src.indexOf('function mdAvailabilityOf');
+const end = src.indexOf('function mdRowHtml');
+if (start < 0 || end < 0) throw new Error('model availability helpers not found');
+const ctx = { esc: s => String(s) };
+vm.createContext(ctx);
+vm.runInContext(src.slice(start, end) +
+  '\nthis.mdAvailabilityOf=mdAvailabilityOf; this.mdPartitionUnavailable=mdPartitionUnavailable; this.mdFoldRowHtml=mdFoldRowHtml;', ctx);
+const verified = {
+  'global:ok': { available: true, tested_at: '2026-11-12T10:00:00Z' },
+  'global:denied': { available: false, kind: 'denied', reason: '11158 model not allowed', tested_at: '2026-11-12T10:00:00Z' },
+  'global:rate': { available: false, kind: 'rate', reason: '429', tested_at: '2026-11-12T10:00:00Z' },
+};
+const list = [{ id: 'cn:glm-5.3' }, { id: 'global:ok' }, { id: 'global:denied' }, { id: 'global:rate' }, { id: 'global:pending' }];
+const folded = ctx.mdPartitionUnavailable(list, verified, false);
+const expanded = ctx.mdPartitionUnavailable(list, verified, true);
+const html = ctx.mdFoldRowHtml(folded.unavailable.length, false);
+process.stdout.write(JSON.stringify({
+  available: ctx.mdAvailabilityOf(list[1], [], [], verified).key,
+  denied: ctx.mdAvailabilityOf(list[2], [], [], verified).key,
+  rate: ctx.mdAvailabilityOf(list[3], [], [], verified).key,
+  pending: ctx.mdAvailabilityOf(list[4], [], [], verified).key,
+  foldedIds: folded.visible.map(m => m.id),
+  unavailableIds: folded.unavailable.map(m => m.id),
+  expandedCount: expanded.visible.length,
+  foldHtml: html.includes('已折叠 2 个') && html.includes('显示'),
+}));`
+	f, err := os.CreateTemp(t.TempDir(), "model-verification-*.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(script); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("model verification node test failed: %v\n%s", err, out)
+	}
+	const want = `{"available":"ok","denied":"denied","rate":"rate","pending":"unknown",` +
+		`"foldedIds":["cn:glm-5.3","global:ok","global:pending"],` +
+		`"unavailableIds":["global:denied","global:rate"],"expandedCount":5,"foldHtml":true}`
+	if strings.TrimSpace(string(out)) != want {
+		t.Fatalf("model verification=%s want %s", out, want)
+	}
+}
+
 // 用量时序图的柱体类名不得叫 bar：账号池的积分条是 .bar{height:3px}，而 SVG2 里
 // height 是 rect 的 CSS 几何属性——同名类会把每根柱子压成 3px 高，图看起来"没数据"。
 // 这个坑只能在浏览器里看出来，所以在这里钉住类名。

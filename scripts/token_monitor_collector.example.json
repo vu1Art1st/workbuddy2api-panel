@@ -1,0 +1,33 @@
+{
+  "interval_seconds": 60,
+  "ssh_profiles": {
+    "example": {
+      "host": "192.0.2.10",
+      "port": 22,
+      "user": "your-user",
+      "password": "",
+      "timeout_seconds": 10
+    }
+  },
+  "sources": {
+    "wb2api": {
+      "enabled": true
+    },
+    "cobble": {
+      "enabled": true,
+      "ssh_profile": "example"
+    },
+    "artex": {
+      "enabled": true,
+      "ssh_profile": "example"
+    },
+    "cc_switch": {
+      "enabled": true,
+      "ssh_profile": "example"
+    },
+    "deepseek_harness": {
+      "enabled": true,
+      "ssh_profile": "example"
+    }
+  }
+}

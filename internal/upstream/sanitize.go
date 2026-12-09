@@ -20,6 +20,8 @@ var sanitizeFeatures = []string{
 	"You are a coding agent running in the Codex CLI", // Codex instructions 首段（截断前缀即可命中）
 	"github.com/anthropics/",                          // 反馈句里的 Anthropic 仓库链接
 	"11128",                                           // 上游反探测：裸数字错误码
+	"workspace root",                                  // DSH file-reference 提示词
+	"Tokens prefixed with @",                          // DSH file-reference 首句（issue #321）
 }
 
 // sanitizeHdrRe 剥离层：header 键名即触发（与值无关），整段删除。
@@ -76,7 +78,36 @@ var sanitizeRewrites = [][2]string{
 		"11128",
 		"11-128",
 	},
+	{
+		// DSH 的 dsh-file-reference 插件会在 system 中发送这句；上游 2026-10-27
+		// 对 "workspace root" 做逐字匹配。改为同义的 workspace base 即可放行。
+		"workspace root",
+		"workspace base",
+	},
+	{
+		// DSH 0.2.1 起新增的 file-reference 首句（issue #321）。只改 "@"
+		// 这一处字面量，后文 `@"..."` 的示例写法保持原样。
+		"Tokens prefixed with @ are paths the user explicitly referenced",
+		"Tokens prefixed with the at-sign are paths the user explicitly referenced",
+	},
 }
+
+// sanitizeDshRe 匹配 DSH 一类客户端的产品介绍句式。
+//
+// 上游拦截的是句式结构，不只是 DeepSeek Harness 品牌名：
+// "You are an AI agent powered by ..."、"You are a coding agent built on ..."
+// 等都会触发 11-128。品牌和模型名是变量，所以按结构替换为中性介绍句。
+// 句尾要求「句点 + 空白/行尾」，避免模型名里的点（deepseek-v4.1-flash）提前截断。
+var sanitizeDshRe = regexp.MustCompile(
+	`(?i)\byou are (?:a|an) (?:ai )?(?:coding )?(?:agent|assistant) (?:powered by|built on|built by|created by|developed by|made by|trained by) [^\n]{0,120}?\.(\s|$)`)
+
+const sanitizeDshRepl = "You are a helpful AI assistant.${1}"
+
+// sanitizeDshGuiRe DSH 运行时上下文的 Web GUI 段落品牌短语。
+// 上游对该段落跨两句做连续文本匹配，只改品牌短语即可拆开指纹。
+var sanitizeDshGuiRe = regexp.MustCompile(`(?i)DeepSeek Harness Web GUI`)
+
+const sanitizeDshGuiRepl = "DeepSeek-Harness Web GUI"
 
 // sanitizeText 单段文本净化：预检不中 → 返回原串（零分配）。
 func sanitizeText(text string) string {
@@ -86,6 +117,8 @@ func sanitizeText(text string) string {
 	for _, rw := range sanitizeRewrites {
 		text = strings.ReplaceAll(text, rw[0], rw[1])
 	}
+	text = sanitizeDshRe.ReplaceAllString(text, sanitizeDshRepl)
+	text = sanitizeDshGuiRe.ReplaceAllString(text, sanitizeDshGuiRepl)
 	if sanitizeHdrRe.MatchString(text) {
 		text = sanitizeHdrRe.ReplaceAllString(text, "")
 	}
@@ -107,10 +140,14 @@ func sanitizeText(text string) string {
 // 必须再用不要求冒号的 (?i) 正则兜底（sanitizeBareHdrRe），否则整条净化被跳过。
 // sanitizeBareHdrRe 不要求冒号，是 sanitizeHdrRe 的超集，故无需再单独匹配后者。
 func hasFingerprint(text string) bool {
+	lower := strings.ToLower(text)
 	for _, f := range sanitizeFeatures {
-		if strings.Contains(text, f) {
+		if strings.Contains(text, f) || strings.Contains(lower, strings.ToLower(f)) {
 			return true
 		}
+	}
+	if sanitizeDshRe.MatchString(text) || sanitizeDshGuiRe.MatchString(text) {
+		return true
 	}
 	return sanitizeBareHdrRe.MatchString(text)
 }
@@ -170,6 +207,36 @@ func sanitizeToolCalls(v any) bool {
 		}
 		if s := sanitizeText(args); s != args {
 			fn["arguments"] = s
+			changed = true
+		}
+	}
+	return changed
+}
+
+// sanitizeTools 净化顶层 tools[].function.description。
+// 工具描述与 system 提示词同源，也可能携带渠道校验指纹；name 不碰，避免破坏
+// 客户端与上游的工具匹配。
+func sanitizeTools(v any) bool {
+	list, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, item := range list {
+		tool, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		fn, ok := tool["function"].(map[string]any)
+		if !ok {
+			continue
+		}
+		desc, ok := fn["description"].(string)
+		if !ok {
+			continue
+		}
+		if s := sanitizeText(desc); s != desc {
+			fn["description"] = s
 			changed = true
 		}
 	}

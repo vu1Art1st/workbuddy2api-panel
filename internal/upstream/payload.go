@@ -84,6 +84,9 @@ func PrepareBodyOptWithEffortsAndDefault(src []byte, sanitize bool, efforts map[
 		if msgs, ok := obj["messages"].([]any); ok {
 			sanitizeMessages(msgs)
 		}
+		if tools, ok := obj["tools"]; ok {
+			sanitizeTools(tools)
+		}
 	}
 	out, err := json.Marshal(obj)
 	if err != nil {

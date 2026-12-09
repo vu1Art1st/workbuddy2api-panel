@@ -59,9 +59,10 @@ func TestRunActivityNowReportsEachAccount(t *testing.T) {
 	s := New(Config{Pool: p, Upstream: up})
 
 	s.RunActivityNow()
+	s.RunActivityNow() // 同一自然日已有成功记录：第二轮不得重发
 
 	if n := stub.calls.Load(); n != 2 {
-		t.Errorf("report calls=%d want 2（每号上报一次）", n)
+		t.Errorf("report calls=%d want 2（两号各一次，重复触发跳过）", n)
 	}
 	if n := stub.uids.Load(); n != 2 {
 		t.Errorf("report with X-User-Id=%d want 2（每号必带 userId）", n)
@@ -131,9 +132,10 @@ func TestRunActivityNowErrorDoesNotAbort(t *testing.T) {
 // activityStreakStub 模拟 /v2/report（200 成功）+ /activity/growth/streak（days 可配）。
 type activityStreakStub struct {
 	reportCalls atomic.Int32
-	days        int  // streak 返回的连登天数
-	streakErr   bool // 让 streak 返回 500
-	noUserId    bool // 待测：上报不带 userId（服务端 200 但静默丢弃）
+	days        int   // streak 返回的连登天数
+	daysSeq     []int // 非空时按 streak 请求序号返回，用于验证异步落账
+	streakErr   bool  // 让 streak 返回 500
+	noUserId    bool  // 待测：上报不带 userId（服务端 200 但静默丢弃）
 	streakHits  atomic.Int32
 }
 
@@ -144,13 +146,21 @@ func (s *activityStreakStub) handler() http.Handler {
 			s.reportCalls.Add(1)
 			w.Write([]byte(`{"code":0,"msg":"OK"}`))
 		case "/activity/growth/streak":
-			s.streakHits.Add(1)
+			n := s.streakHits.Add(1)
 			if s.streakErr {
 				w.WriteHeader(500)
 				w.Write([]byte(`boom`))
 				return
 			}
-			fmt.Fprintf(w, `{"code":0,"data":{"streak":{"days":%d}}}`, s.days)
+			days := s.days
+			if len(s.daysSeq) > 0 {
+				i := int(n) - 1
+				if i >= len(s.daysSeq) {
+					i = len(s.daysSeq) - 1
+				}
+				days = s.daysSeq[i]
+			}
+			fmt.Fprintf(w, `{"code":0,"data":{"streak":{"days":%d}}}`, days)
 		default:
 			http.Error(w, "not found", 404)
 		}
@@ -202,6 +212,36 @@ func TestRunActivityNowSelfCheckSilentDrop(t *testing.T) {
 
 	if !s.checkActivityStreak(p.AuthByUID("u1")) {
 		t.Fatal("days=0 应告警（上报 200 但 silent drop?）")
+	}
+}
+
+// TestActivityStreakSettlesAsyncUpdate 回读必须跨越异步落账窗口：
+// 前两次仍是旧值 15，第三次变为最终值 16，日志取最终值。
+func TestActivityStreakSettlesAsyncUpdate(t *testing.T) {
+	oldAttempts, oldGap := activityStreakPollAttempts, activityStreakPollGap
+	activityStreakPollAttempts, activityStreakPollGap = 3, time.Millisecond
+	t.Cleanup(func() {
+		activityStreakPollAttempts, activityStreakPollGap = oldAttempts, oldGap
+	})
+
+	stub := &activityStreakStub{daysSeq: []int{15, 15, 16}}
+	srv := httptest.NewServer(stub.handler())
+	defer srv.Close()
+
+	p := pool.New("")
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up})
+
+	days, err := s.settleActivityStreak(p.AuthByUID("u1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if days != 16 {
+		t.Fatalf("settled days=%d want 16（不得记录异步落账前的旧值）", days)
+	}
+	if got := stub.streakHits.Load(); got != 3 {
+		t.Fatalf("streak hits=%d want 3", got)
 	}
 }
 

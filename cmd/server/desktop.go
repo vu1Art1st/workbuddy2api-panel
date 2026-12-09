@@ -16,9 +16,10 @@ import (
 // Windows tray build's daily file sink. Console/default builds retain the
 // upstream output behavior.
 type logSinks struct {
-	system io.Writer
-	chat   io.Writer
-	closer io.Closer
+	system     io.Writer
+	chat       io.Writer
+	closer     io.Closer
+	taskLogDir string
 }
 
 func newLogSinks() (*logSinks, error) {
@@ -39,6 +40,7 @@ func newLogSinks() (*logSinks, error) {
 		return nil, err
 	}
 	s.closer = file
+	s.taskLogDir = filepath.Join(filepath.Dir(exe), "logs")
 	// The GUI subsystem has no reliable console handles. Writing to an invalid
 	// os.Stdout/os.Stderr would make io.MultiWriter stop before reaching later
 	// sinks, so the tray build uses the daily file as its only base sink.

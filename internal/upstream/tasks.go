@@ -1,6 +1,6 @@
 // tasks.go growth 域「任务」接口：列表查询 / 接受 / 领取奖励。
 //
-// 来源：上游 scripts/task_common.py 实测口径（list_tasks/accept_tasks/claim_reward），
+// 来源：上游历史一次性任务脚本实测口径（list_tasks/accept_tasks/claim_reward），
 // 集成进主程序后不再需要外部脚本。
 //
 // 端点（chatBase，BillingHeaders）：
@@ -24,7 +24,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
-// growth 域任务路径（与 scripts/task_common.py 对齐）。
+// growth 域任务路径（与历史一次性任务脚本对齐）。
 const (
 	tasksListPath   = "/v2/activity/growth/tasks"
 	tasksAcceptPath = "/v2/activity/growth/tasks/accept"

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,24 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
+
+func TestMain(m *testing.M) {
+	// 单元测试不验证真实等待，避免每个维护类用例累计数秒；专门的异步
+	// streak 用例会在自身范围内恢复轮询次数。
+	checkinBalanceGap = 0
+	keepaliveAccountGap = 0
+	balanceRefreshStagger = 0
+	activityStreakPollAttempts = 1
+	activityStreakPollGap = 0
+	os.Exit(m.Run())
+}
+
+func clearTaskDone(s *Scheduler) {
+	s.taskDoneMu.Lock()
+	defer s.taskDoneMu.Unlock()
+	s.taskDoneDay = ""
+	s.taskDone = nil
+}
 
 func TestNextFire(t *testing.T) {
 	loc := time.Local
@@ -604,9 +624,73 @@ func TestSetIncludeDisabledInTasksHot(t *testing.T) {
 	}
 
 	s.SetIncludeDisabledInTasks(true)
+	// 本用例验证开关热生效，不是跨时点去重；清掉刚写入的当天成功缓存。
+	clearTaskDone(s)
 	s.RunCheckinNow()
 	if got := f.checkinCalls.Load(); got != 3 {
 		t.Errorf("热更新后 checkin calls=%d want 3（1 + u1 + u2）", got)
+	}
+}
+
+func TestParseTaskSuccessLine(t *testing.T) {
+	cases := []struct {
+		line string
+		ok   bool
+	}{
+		{"2026/11/16 09:00:01 checkin Xxinby(764a1954): 签到成功", true},
+		{"2026/11/16 21:00:01 checkin Xxinby(764a1954): 今天已签到（幂等）", true},
+		{"2026/11/16 21:00:01 checkin Xxinby(764a1954): upstream soft_rate (http 429)", false},
+		{"2026/11/16 21:01:01 checkin Xxinby(764a1954): skip (success already logged today)", false},
+		{"2026/11/16 10:00:00 activity sss(921558ca): report ok", true},
+		{"2026/11/16 10:00:12 activity sss(921558ca): streak days=16", true},
+		{"2026/11/16 10:00:00 activity sss(921558ca): streak check failed (report OK): boom", false},
+		{"2026/11/16 22:00:00 keepalive Xxinby(764a1954): token refresh ok", true},
+		{"2026/11/16 22:00:00 keepalive Xxinby(764a1954): upstream soft_rate (http 429)", false},
+		{"| #1 | 10:00:00 | model | sync | 200 | Xxinby(764a1954) |", false},
+	}
+	for _, c := range cases {
+		_, _, got := parseTaskSuccessLine(c.line)
+		if got != c.ok {
+			t.Errorf("parseTaskSuccessLine(%q)=%v want %v", c.line, got, c.ok)
+		}
+	}
+}
+
+func TestTaskDoneTodaySkipsLoggedSuccesses(t *testing.T) {
+	dir := t.TempDir()
+	logDir := filepath.Join(dir, "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().Format("060102")
+	raw := strings.Join([]string{
+		"2026/11/16 09:00:01 checkin X(u1-account): 签到成功",
+		"2026/11/16 10:00:00 activity X(u1-account): report ok",
+		"2026/11/16 22:00:00 keepalive X(u1-account): token refresh ok",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(logDir, day+".log"), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &recorderUpstream{}
+	srv := r.server()
+	defer srv.Close()
+	p := pool.New("")
+	p.Add(&auth.Auth{
+		UID:          "u1-account",
+		AccessToken:  "at",
+		RefreshToken: "rt",
+		ExpiresAt:    9999999999,
+	})
+	up := &upstream.Client{HTTP: srv.Client(), ChatBaseCN: srv.URL, BillingBaseCN: srv.URL}
+	s := New(Config{Pool: p, Upstream: up, TaskLogDir: logDir})
+
+	s.RunCheckinNow()
+	s.RunActivityNow()
+	s.RunKeepaliveNow()
+
+	if paths := r.snapshot(); len(paths) != 0 {
+		t.Fatalf("当天已有三类成功日志，不应再发任何上游请求；实际=%v", paths)
 	}
 }
 
@@ -673,7 +757,6 @@ func TestPausedVsDisabledTaskParticipation(t *testing.T) {
 		t.Errorf("checkin calls=%d want 2（正常 + 暂停参与；禁用跳过）", got)
 	}
 }
-
 
 // TestPausedStillTravels 暂停号照常跑旅行：旅行是纯 RPC（状态/派出/领奖 +
 // 领养前置上报），不发模型对话，与「让位防风控」不冲突——唯一被跳过的

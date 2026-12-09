@@ -1,6 +1,6 @@
 // autotask.go 面板「一键完成」任务的动作实现。
 //
-// 设计依据：上游 scripts/task_*.py 实测结论 + 2026-09-12 桌面指纹协议逆向
+// 设计依据：上游历史一次性任务脚本实测结论 + 2026-09-12 桌面指纹协议逆向
 // （data/desktop-task-protocol.md）——
 //   - first_buddy（+300 分）：report（前置解锁）→ agreement → buddy/first
 //   - chat_5（+100 分）：累计 5 条 chat_request_send 上报

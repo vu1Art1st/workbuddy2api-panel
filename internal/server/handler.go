@@ -751,6 +751,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 降级裁决：append 在降级期退化为 replace（Rewrite(Degraded)）——append 带
 	// 指纹原文重试是确定性再撞墙，replace 是一次性最小抢救（issue #129 设计 §4）。
 	degradedApplied := false
+	// 11-128 请求级抢救只做一次：把 system 文本搬进首条 user 后仍被拦，
+	// 说明触发点在 user 内容或请求其它部分，继续换号只会扩大同一请求。
+	systemMoved := false
 	if h.cfg.PromptMode == "custom" && h.cfg.PromptText != "" {
 		body = prompt.Rewrite(body, h.cfg.PromptText)
 	} else if h.cfg.PromptMode == "append" && h.cfg.PromptText != "" && !h.degrade.Active() {
@@ -945,6 +948,32 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			} else {
 				kind = upstream.Classify(status, string(respBody))
 				uerr = &upstream.Error{Kind: kind, Status: status, Msg: string(respBody)}
+			}
+			// 11-128 渠道校验是请求级拒绝，不是账号故障。先尝试一次把 system
+			// 文本搬到首条 user（上游按 system 内容做指纹校验）；仍失败就直接
+			// 透传原始错误，不把同一请求沿号池轮一遍。
+			if kind == upstream.ErrChannelRefused {
+				if !systemMoved && (h.cfg.PromptMode == "passthrough" || h.cfg.PromptMode == "append") {
+					if moved, ok := prompt.MoveSystemToUser(body); ok {
+						body = moved
+						systemMoved = true
+						delete(tried, acct.UID)
+						releaseHeld()
+						log.Printf("WARN: [server] channel-check rejected system content; moved system into user, retrying once")
+						continue
+					}
+				}
+				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel, uerr)
+				fail(acct.UID)
+				msg := string(respBody)
+				if strings.TrimSpace(msg) == "" {
+					msg = "upstream channel verification rejected this request"
+				}
+				writeOpenAIErrorHint(w, status, "channel_check_rejected", msg,
+					h.hintOf(kind, string(respBody), bareModel, reqHasImage, uerr))
+				st.status = status
+				st.outcome = reqlog.OutcomeHTTPError
+				return
 			}
 			// 内容拦截误报（passthrough/append 模式首遇）：判定为 system 指纹误报，
 			// 触发降级到次日 00:00 CST，换 Degraded 中性提示词同请求内重试（append

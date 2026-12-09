@@ -17,13 +17,31 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
+var (
+	// 维护类接口的上游限流按 IP/账号生效：签到后立即查余额、多个账号同一秒
+	// 查余额或刷新 token，都实测会得到 HTTP 429。低频任务宁可慢几秒，也不要
+	// 在整点制造突发。
+	checkinBalanceGap     = 1050 * time.Millisecond
+	keepaliveAccountGap   = 1050 * time.Millisecond
+	balanceRefreshStagger = 800 * time.Millisecond
+
+	// 活跃上报是异步落账：立即回读 streak 会读到上报前/前一日的旧值。
+	// 任务中心的同类接口实测通常 5-8 秒后刷新，这里用 5 次、每次 3 秒的有界
+	// 回读（总预算约 12 秒），日志只记录最终观测值。测试可降到 1 次。
+	activityStreakPollAttempts = 5
+	activityStreakPollGap      = 3 * time.Second
+)
+
 // Config 调度器依赖。
 //
 // 任务开关用「禁用」命名而非「启用」：零值 Config 即四类任务都启用（hours 回落默认），
 // 与引入开关前的行为逐字一致（老调用方/老测试无需改动）。
 type Config struct {
-	Pool           *pool.Pool
-	Upstream       *upstream.Client
+	Pool     *pool.Pool
+	Upstream *upstream.Client
+	// TaskLogDir 是可选的日切日志目录（通常是 exe 同级 logs/）。设置后，
+	// 签到 / 活跃 / 保活会先扫描当天日志中的成功记录；重启后也不会重复发送。
+	TaskLogDir     string
 	CheckinHours   []int // 默认 [9, 21]
 	TravelHours    []int // 默认 [9,21]：一趟派出 + 一趟领奖闭环
 	ActivityHours  []int // 默认 [10]
@@ -71,6 +89,15 @@ type Config struct {
 // Scheduler 调度器。
 type Scheduler struct {
 	cfg Config
+
+	// 三类每日动作的任务级互斥 + 当天成功缓存。缓存首次读取 TaskLogDir 下
+	// yymmdd.log，成功后再本地登记，避免同一时点重复扫描大日志。
+	checkinRunMu   sync.Mutex
+	activityRunMu  sync.Mutex
+	keepaliveRunMu sync.Mutex
+	taskDoneMu     sync.Mutex
+	taskDoneDay    string
+	taskDone       map[string]bool
 
 	// mu/adoptTried 领养当日失败记录：uid → 自然日（CST）。门槛未达的账号当日不再重试，
 	// 避免同日多趟对上游重试轰炸；进程重启即清零（无需持久化）。
@@ -464,8 +491,12 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // 末尾追加连登管家（streak.go）：可兑换档位自动兑换 + 抽奖次数自动抽完——
 // 连登兑换按天数解锁，挂在每日签到后即「到天数那天自动完成兑换→抽奖闭环」。
 func (s *Scheduler) RunCheckinNow() {
+	s.checkinRunMu.Lock()
+	defer s.checkinRunMu.Unlock()
+
 	expiringSoon := s.ExpiringSoonWindow()
 	includeDisabled := s.includeDisabledInTasks()
+	didCheckin := false
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
 			continue
@@ -485,11 +516,17 @@ func (s *Scheduler) RunCheckinNow() {
 		// 下方余额查询照常跑（企业额度走 get-enterprise-user-usage 口径，且是
 		// credit_floor 判定与面板额度展示的唯一数据源）。
 		if !a.IsEnterprise() {
+			if s.taskDoneToday(taskKindCheckin, a.UID) {
+				log.Printf("checkin %s: skip (success already logged today)", logfmt.Label(st.UID, st.Nickname))
+				continue
+			}
 			if err := s.cfg.Upstream.DailyCheckin(a); err != nil {
 				// "今天已签到"是幂等成功（上游对重复签到返回 code!=0），不再当失败打 error 行。
 				if upstream.IsAlreadyCheckin(err) {
 					s.cfg.Pool.NoteCheckinDone(st.UID)
 					log.Printf("checkin %s: 今天已签到（幂等）", logfmt.Label(st.UID, st.Nickname))
+					s.markTaskDoneToday(taskKindCheckin, a.UID)
+					didCheckin = true
 				} else {
 					log.Printf("checkin %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 				}
@@ -499,6 +536,13 @@ func (s *Scheduler) RunCheckinNow() {
 				// 重复触发时出现），成功也落一行。
 				s.cfg.Pool.NoteCheckinDone(st.UID)
 				log.Printf("checkin %s: 签到成功", logfmt.Label(st.UID, st.Nickname))
+				s.markTaskDoneToday(taskKindCheckin, a.UID)
+				didCheckin = true
+			}
+			// 签到和随后的 get-user-resource 是同一账号背靠背的两次 billing 写/读，
+			// 上游会按动作间隔限流；留出与探针一致的 1.05s 间隔。
+			if checkinBalanceGap > 0 {
+				time.Sleep(checkinBalanceGap)
 			}
 		}
 		// 分桶查余额：配置窗口内的积分单独标记，同时记录最早未来到期批次与
@@ -518,7 +562,11 @@ func (s *Scheduler) RunCheckinNow() {
 			ExpiryBuckets:     poolExpiryBuckets(buckets),
 		})
 	}
-	s.RunStreakBonusNow()
+	// 连登管家挂在真正发生过签到动作的那一轮；若多时点后续轮次全部因
+	// 「当天已成功」跳过，就不再重复访问 streak/兑换接口。
+	if didCheckin {
+		s.RunStreakBonusNow()
+	}
 }
 
 // RunActivityNow 立即对池内所有可用账号执行一次对话活跃上报。
@@ -536,6 +584,9 @@ func (s *Scheduler) RunActivityNow() {
 
 // runActivity 活跃上报遍历，随 ctx 取消立即退出。
 func (s *Scheduler) runActivity(ctx context.Context) {
+	s.activityRunMu.Lock()
+	defer s.activityRunMu.Unlock()
+
 	first := true
 	includeDisabled := s.includeDisabledInTasks()
 	for _, st := range s.cfg.Pool.List() {
@@ -556,6 +607,10 @@ func (s *Scheduler) runActivity(ctx context.Context) {
 		if a.IsEnterprise() {
 			continue
 		}
+		if s.taskDoneToday(taskKindActivity, a.UID) {
+			log.Printf("activity %s: skip (success already logged today)", logfmt.Label(a.UID, a.Nickname))
+			continue
+		}
 		// global 账号同样上报（PR #45 实测国际版 /v2/report 在 workbuddy.ai 上 code=0 OK，
 		// 点亮连登）；realmBase 路由/头由 upstream.billingJSON/BillingHeaders 按 realm 切，
 		// 无需改动 upstream。此处曾按「D4 门控：global 无活跃体系」跳过 global，实测该
@@ -572,6 +627,9 @@ func (s *Scheduler) runActivity(ctx context.Context) {
 			log.Printf("activity %s: %v", logfmt.Label(a.UID, a.Nickname), err)
 			continue
 		}
+		// 先登记成功再等异步 streak：后续时点/手动触发无需再发行为事件。
+		log.Printf("activity %s: report ok", logfmt.Label(a.UID, a.Nickname))
+		s.markTaskDoneToday(taskKindActivity, a.UID)
 		s.checkActivityStreak(a) // 上报成功 → 回读 streak 自检
 	}
 }
@@ -580,11 +638,13 @@ func (s *Scheduler) runActivity(ctx context.Context) {
 // 背景：REPORT-active-map.md §2 实测「上报 200 但静默丢弃」（缺 userId 时 progress 不动），
 // 上报 200 ≠ streak 计分——需要回读验证闭环。
 // 异常检测口径：days==0 → warn（report OK but streak.days=0 (silent drop?)）；
-// GET 失败 → warn 但不影响主流程（上报本身已成功，按天幂等，不做重试）。
+// GET 失败 → warn 但不影响主流程（上报本身已成功，按天幂等，不重发上报）。
+// 上游计分是异步的，立即回读会拿到旧值（2026-11-16 实测 921558ca/c1b89ff3
+// 10 点日志分别少 1 天，稍后回读为 16/6）；因此用有界轮询取最终观测值。
 // 日志每号一行、一眼可 grep：`activity %s: streak days=%d`（成功也打，方便对账）。
 // 返回 true 表示「上报 OK 但 streak 可疑」（days==0 或回读失败），供测试断言。
 func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
-	days, err := s.cfg.Upstream.GrowthStreak(a)
+	days, err := s.settleActivityStreak(a)
 	if err != nil {
 		log.Printf("activity %s: streak check failed (report OK): %v", logfmt.Label(a.UID, a.Nickname), err)
 		return true
@@ -597,6 +657,34 @@ func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
 	return false
 }
 
+// settleActivityStreak 在上游异步计分窗口内回读 streak，返回最后一次成功值。
+// 任一次成功即不把后续偶发失败当作整体失败；全部失败才返回最后的错误。
+func (s *Scheduler) settleActivityStreak(a *auth.Auth) (int, error) {
+	attempts := activityStreakPollAttempts
+	if attempts < 1 {
+		attempts = 1
+	}
+	days := 0
+	got := false
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		if i > 0 && activityStreakPollGap > 0 {
+			time.Sleep(activityStreakPollGap)
+		}
+		d, err := s.cfg.Upstream.GrowthStreak(a)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		got = true
+		days = d
+	}
+	if got {
+		return days, nil
+	}
+	return 0, lastErr
+}
+
 // RunKeepaliveNow 立即对所有账号刷新 token；session 死亡的自动禁用。
 // 禁用账号默认跳过；若 schedule.include_disabled_in_tasks 打开，禁用号也会续期 token
 // （这是轮换用法下把闲置号保持可用的关键），但**不再对已禁用的号重复计数 12153**——
@@ -605,7 +693,11 @@ func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
 // 连续 sessionDeadThreshold 次（3 次）才禁用（P0-1：13 个 disabled 号全是历史误判）。
 // 刷新成功 → ClearSessionDead 清计数（错误判定的账号有复活路径）。
 func (s *Scheduler) RunKeepaliveNow() {
+	s.keepaliveRunMu.Lock()
+	defer s.keepaliveRunMu.Unlock()
+
 	includeDisabled := s.includeDisabledInTasks()
+	first := true
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
 			continue
@@ -614,6 +706,14 @@ func (s *Scheduler) RunKeepaliveNow() {
 		if a == nil || a.RefreshTokenValue() == "" {
 			continue
 		}
+		if s.taskDoneToday(taskKindKeepalive, st.UID) {
+			log.Printf("keepalive %s: skip (success already logged today)", logfmt.Label(st.UID, st.Nickname))
+			continue
+		}
+		if !first && keepaliveAccountGap > 0 {
+			time.Sleep(keepaliveAccountGap)
+		}
+		first = false
 		if err := s.cfg.Upstream.RefreshToken(a); err != nil {
 			log.Printf("keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 			var ue *upstream.Error
@@ -627,7 +727,10 @@ func (s *Scheduler) RunKeepaliveNow() {
 		s.cfg.Pool.ClearSessionDead(st.UID) // 刷新成功清误判计数，失败不该累计
 		if err := a.SaveAtomic(); err != nil {
 			log.Printf("keepalive %s save: %v", logfmt.Label(st.UID, st.Nickname), err)
+			continue
 		}
+		log.Printf("keepalive %s: token refresh ok", logfmt.Label(st.UID, st.Nickname))
+		s.markTaskDoneToday(taskKindKeepalive, st.UID)
 	}
 }
 
@@ -655,6 +758,7 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 	var wg sync.WaitGroup
 	expiringSoon := s.ExpiringSoonWindow()
 	includeDisabled := s.includeDisabledInTasks()
+	first := true
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
 			continue
@@ -663,6 +767,11 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 		if a == nil {
 			continue
 		}
+		// 保留并发请求，但错开发射时刻，避免整池在同一秒撞上游 429。
+		if !first && balanceRefreshStagger > 0 {
+			time.Sleep(balanceRefreshStagger)
+		}
+		first = false
 		wg.Add(1)
 		go func(a *auth.Auth, uid string) {
 			defer wg.Done()
