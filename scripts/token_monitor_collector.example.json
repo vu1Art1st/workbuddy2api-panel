@@ -11,7 +11,15 @@
   },
   "sources": {
     "wb2api": {
-      "enabled": true
+      "enabled": true,
+      "exclude_clients": [
+        "codex",
+        "claude",
+        "go-http-client"
+      ],
+      "client_labels": {
+        "artex": "ARTEX"
+      }
     },
     "cobble": {
       "enabled": true,
@@ -23,9 +31,20 @@
     },
     "cc_switch": {
       "enabled": true,
-      "ssh_profile": "example"
+      "ssh_profile": "example",
+      "client_id": "claude",
+      "client_labels": {
+        "claude": "Claude"
+      },
+      "provider_since": {
+        "wb2api": "2026-12-01"
+      }
     },
     "deepseek_harness": {
+      "enabled": true,
+      "ssh_profile": "example"
+    },
+    "ghoul": {
       "enabled": true,
       "ssh_profile": "example"
     }
