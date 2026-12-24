@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -91,25 +92,75 @@ func TestCooldownSoftForModelDoesNotClobberUntil(t *testing.T) {
 	}
 }
 
-// TestCooldownSoftForModelCapsUntilKeepsResetAt 6004 写 modelCooldowns：
-// until 截断到 soft_rate_max，reset_at 保留上游原始墙钟（issue #36 台账语义迁移）。
-func TestCooldownSoftForModelCapsUntilKeepsResetAt(t *testing.T) {
+// TestCooldownSoftForModelUsesAuthoritativeResetAt 6004 写 modelCooldowns 时，
+// 上游恢复时刻就是权威冷却截止，不得被 soft_rate_max 提前截断。
+func TestCooldownSoftForModelUsesAuthoritativeResetAt(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
 	p.SetSoftRateMax(10 * time.Minute)
-	reset := time.Now().Add(2 * time.Hour) // 远超封顶 → until 截断到 10m，reset_at 保留 2h
+	now := time.Now()
+	reset := now.Add(2 * time.Hour) // 远超封顶，仍必须锁到上游恢复时刻
 	p.CooldownSoftForModel("u1", 600*time.Second, reset, "glm-5.3", "6004 model rate limit")
 	p.mu.RLock()
 	mc, ok := p.byUID["u1"].modelCooldowns["glm-5.3"]
+	e := p.byUID["u1"]
 	p.mu.RUnlock()
 	if !ok {
 		t.Fatal("modelCooldowns 缺少 glm-5.3")
 	}
-	if rem := mc.Until.Sub(time.Now()); rem <= 0 || rem > 10*time.Minute+time.Second {
-		t.Errorf("Until 应在 (0,10m] 区间，实际剩余 %v", rem)
+	if d := mc.Until.Sub(reset); d < -time.Second || d > time.Second {
+		t.Errorf("Until=%v want 上游恢复时刻 ~%v", mc.Until, reset)
 	}
 	if d := mc.ResetAt.Sub(reset); d < -time.Second || d > time.Second {
 		t.Errorf("ResetAt=%v want ~2h 后=%v", mc.ResetAt, reset)
+	}
+	if !e.modelCooled(now.Add(11*time.Minute), "glm-5.3") {
+		t.Fatal("超过 soft_rate_max 后仍须保持模型锁池，直到上游恢复时刻")
+	}
+	if e.modelCooled(reset.Add(time.Second), "glm-5.3") {
+		t.Fatal("到达上游恢复时刻后应解除模型冷却")
+	}
+
+	st, _ := p.Status("u1")
+	if len(st.RateLimitedModels) != 1 {
+		t.Fatalf("want model ledger row: %+v", st.RateLimitedModels)
+	}
+	row := st.RateLimitedModels[0]
+	if d := row.Until.Sub(reset); d < -time.Second || d > time.Second {
+		t.Errorf("status until=%v want 上游恢复时刻 %v", row.Until, reset)
+	}
+	if !row.ResetAt.IsZero() {
+		t.Errorf("权威截止已统一到 until 时不应再返回双时间 reset_at=%v", row.ResetAt)
+	}
+}
+
+// TestModelCooldownUsesResetAtOverLegacyCappedUntil 旧运行态/持久化记录可能保留了
+// 截断后的 Until；选号与状态必须以 ResetAt 覆盖它，不能提前放行。
+func TestModelCooldownUsesResetAtOverLegacyCappedUntil(t *testing.T) {
+	p := New("")
+	p.Add(&auth.Auth{UID: "u1"})
+	now := time.Now()
+	reset := now.Add(2 * time.Hour)
+	p.mu.Lock()
+	p.byUID["u1"].modelCooldowns = map[string]modelCooldown{
+		"glm-5.3": {
+			Until:   now.Add(10 * time.Minute),
+			ResetAt: reset,
+			Reason:  "6004 model rate limit",
+		},
+	}
+	e := p.byUID["u1"]
+	p.mu.Unlock()
+
+	if !e.modelCooled(now.Add(11*time.Minute), "glm-5.3") {
+		t.Fatal("兼容路径不得沿用旧 Until 提前解封，应锁定到 ResetAt")
+	}
+	st, _ := p.Status("u1")
+	if len(st.RateLimitedModels) != 1 {
+		t.Fatalf("旧记录仍在 ResetAt 前，应出现在限流台账：%+v", st.RateLimitedModels)
+	}
+	if d := st.RateLimitedModels[0].Until.Sub(reset); d < -time.Second || d > time.Second {
+		t.Errorf("status until=%v want ResetAt=%v", st.RateLimitedModels[0].Until, reset)
 	}
 }
 
@@ -581,6 +632,40 @@ func TestModelCooldownsPersist(t *testing.T) {
 	p2.mu.RUnlock()
 	if n != 1 {
 		t.Errorf("重载后 modelCooldowns=%d want 1（持久化恢复）", n)
+	}
+}
+
+// TestModelCooldownsLegacyPersistedResetAtSurvivesReload 旧 state.json 中截断后的
+// until 可能已经过期，但上游 reset_at 仍在未来；重载必须继续锁到 reset_at 并规范化
+// Until，不能因为旧 until 过期就丢掉条目。
+func TestModelCooldownsLegacyPersistedResetAtSurvivesReload(t *testing.T) {
+	dir := t.TempDir()
+	fp := dir + "/state.json"
+	now := time.Now()
+	reset := now.Add(2 * time.Hour)
+	oldUntil := now.Add(-time.Minute)
+	raw := fmt.Sprintf(
+		`{"accounts":{"u1":{"model_cooldowns":{"glm-5.3":{"until":%q,"reset_at":%q,"reason":"6004 model rate limit"}}}}}`,
+		oldUntil.Format(time.RFC3339Nano), reset.Format(time.RFC3339Nano),
+	)
+	if err := os.WriteFile(fp, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New(fp)
+	p.Add(&auth.Auth{UID: "u1"})
+	p.mu.RLock()
+	mc, ok := p.byUID["u1"].modelCooldowns["glm-5.3"]
+	e := p.byUID["u1"]
+	p.mu.RUnlock()
+	if !ok {
+		t.Fatal("旧 until 已过期但 reset_at 未到，重载后条目不应丢失")
+	}
+	if d := mc.Until.Sub(reset); d < -time.Second || d > time.Second {
+		t.Errorf("重载后 Until=%v want 规范化为 ResetAt=%v", mc.Until, reset)
+	}
+	if !e.modelCooled(now.Add(11*time.Minute), "glm-5.3") {
+		t.Fatal("重载后仍必须锁到上游恢复时刻")
 	}
 }
 
