@@ -564,6 +564,50 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   [data-theme="dark"] .trange input[type=datetime-local] { color-scheme: dark; }
   .trange .tr-bad { border-color: var(--bad); background: var(--bad-soft); }
 
+  /* ── 积分统计（7/30/90 日 + 自定义日期）──────────────────────────── */
+  .pt-range { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .pt-range > button { padding: 4px 10px; font-size: 12px; }
+  .pt-range > button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .pt-range .pt-custom { display: inline-flex; align-items: center; gap: 5px; }
+  .pt-range .pt-custom[hidden] { display: none; }
+  .pt-range input[type=date] {
+    width: auto; padding: 4px 7px; font: 12px var(--mono); border-radius: 6px;
+    color-scheme: light;
+  }
+  [data-theme="dark"] .pt-range input[type=date] { color-scheme: dark; }
+  .pt-range input.pt-bad { border-color: var(--bad); background: var(--bad-soft); }
+  .pt-meta { padding-top: 10px; color: var(--ink-3); font-size: 11.5px; }
+  .pt-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px; margin-bottom: 14px;
+  }
+  .pt-grid > .box { margin-bottom: 0; min-width: 0; }
+  .pt-grid > .box > header { flex-wrap: wrap; }
+  .pt-legend {
+    color: var(--ink-3); font-size: 11.5px; display: inline-flex;
+    align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .pt-legend i { width: 16px; height: 2px; border-radius: 2px; display: inline-block; }
+  .pt-legend .add { background: var(--ok); }
+  .pt-legend .use { background: var(--warn); margin-left: 5px; }
+  .pt-chart-body { min-height: 214px; }
+  .pt-chart-body svg { display: block; width: 100%; height: auto; }
+  .pt-chart-body .pt-line-add { fill: none; stroke: var(--ok); stroke-width: 2; }
+  .pt-chart-body .pt-line-use { fill: none; stroke: var(--warn); stroke-width: 2; }
+  .pt-chart-body .pt-dot-add { fill: var(--ok); }
+  .pt-chart-body .pt-dot-use { fill: var(--warn); }
+  .pt-chart-body .pt-hit { fill: transparent; cursor: crosshair; }
+  .pt-chart-body .pt-empty {
+    min-height: 190px; display: flex; align-items: center; justify-content: center;
+    color: var(--ink-3); font-size: 12.5px;
+  }
+  .pt-table td.num { font-variant-numeric: tabular-nums; }
+  .pt-add { color: var(--ok); }
+  .pt-use { color: var(--warn); }
+  .pt-net-pos { color: var(--ok); }
+  .pt-net-neg { color: var(--bad); }
+  @media (max-width: 1040px) { .pt-grid { grid-template-columns: 1fr; } }
+
   /* ── 视图内维度切换（用量「按账号/按模型/按域」等）────────────────── */
   .vtabs { display: inline-flex; gap: 2px; background: var(--surface-2); border-radius: 8px; padding: 3px; }
   .vtabs button {
@@ -630,6 +674,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
       <li><a href="#usage" data-view="usage">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 13.5h12"/><path d="M4.5 13.5V8.2M8 13.5V3.5M11.5 13.5v-3"/></svg>
         用量</a></li>
+      <li><a href="#points" data-view="points">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 12.5 5.3 8l3 2.2L14 3.5"/><path d="M10.5 3.5H14V7"/></svg>
+        积分统计</a></li>
       <li><a href="#packages" data-view="packages">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.2 5.4 8 2.5l5.8 2.9v5.2L8 13.5l-5.8-2.9z"/><path d="M2.2 5.4 8 8.3l5.8-2.9M8 8.3v5.2"/></svg>
         积分构成</a></li>
@@ -938,6 +985,71 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <table class="acc zebra">
             <thead id="usCreditHead"></thead>
             <tbody id="usCreditBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 积分统计 -->
+    <section class="view" id="view-points" hidden>
+      <div class="box">
+        <header>
+          <h3>积分统计 <span class="hint">按国内域 / 国际域统计每日新增与消耗</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="ptNote">—</span>
+          <span class="pt-range" id="ptRange" role="group" aria-label="统计时间范围">
+            <button class="xs" data-pt-days="7">近 7 日</button>
+            <button class="xs on" data-pt-days="30">近 30 日</button>
+            <button class="xs" data-pt-days="90">近 90 日</button>
+            <button class="xs" data-pt-days="custom">自定义</button>
+            <span class="pt-custom" id="ptCustom" hidden>
+              <input type="date" id="ptFrom" aria-label="起始日期">
+              <span class="tr-sep">→</span>
+              <input type="date" id="ptTo" aria-label="结束日期">
+              <button class="xs" id="ptApply">应用</button>
+            </span>
+          </span>
+          <button class="xs" id="btnPoints">刷新</button>
+        </header>
+        <div class="kpis" id="ptStats"></div>
+        <div class="pad pt-meta" id="ptCoverage">—</div>
+      </div>
+
+      <div class="pt-grid">
+        <div class="box">
+          <header>
+            <h3>国内域趋势</h3>
+            <span class="grow"></span>
+            <span class="note" id="ptCnNote">—</span>
+            <span class="pt-legend"><i class="add"></i>新增<i class="use"></i>消耗</span>
+          </header>
+          <div class="uschart-body pt-chart-body" id="ptCnChart"></div>
+        </div>
+        <div class="box">
+          <header>
+            <h3>国际域趋势</h3>
+            <span class="grow"></span>
+            <span class="note" id="ptGlobalNote">—</span>
+            <span class="pt-legend"><i class="add"></i>新增<i class="use"></i>消耗</span>
+          </header>
+          <div class="uschart-body pt-chart-body" id="ptGlobalChart"></div>
+        </div>
+      </div>
+
+      <div class="box">
+        <header>
+          <h3>每日明细</h3>
+          <span class="grow"></span>
+          <span class="note" id="ptTableNote">—</span>
+        </header>
+        <div class="tbl-wrap">
+          <table class="acc zebra pt-table">
+            <thead><tr>
+              <th>日期</th>
+              <th class="num">国内新增</th><th class="num">国内消耗</th><th class="num">国内净变化</th>
+              <th class="num">国际新增</th><th class="num">国际消耗</th><th class="num">国际净变化</th>
+            </tr></thead>
+            <tbody id="ptDailyBody"></tbody>
           </table>
         </div>
       </div>
