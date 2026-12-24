@@ -71,6 +71,35 @@ func TestModelLockViewPartial(t *testing.T) {
 	}
 }
 
+// TestModelLockViewUsesResetAtOverLegacyUntil 旧记录里截断后的 Until 早于 ResetAt 时，
+// 模型锁池的解锁时刻必须取上游 ResetAt，不能显示/使用网关重试时间。
+func TestModelLockViewUsesResetAtOverLegacyUntil(t *testing.T) {
+	p := lockViewPool(t)
+	now := time.Now()
+	reset := now.Add(2 * time.Hour)
+	p.mu.Lock()
+	p.byUID["u1"].modelCooldowns = map[string]modelCooldown{
+		"glm-5.3": {
+			Until:   now.Add(10 * time.Minute),
+			ResetAt: reset,
+			Reason:  "6004 model rate limit",
+		},
+	}
+	p.mu.Unlock()
+
+	rows := p.ModelLockView()
+	if len(rows) != 1 {
+		t.Fatalf("want 1 row, got %+v", rows)
+	}
+	r := rows[0]
+	if d := r.UnlockAt.Sub(reset); d < -time.Second || d > time.Second {
+		t.Errorf("unlock_at=%v want 上游 ResetAt=%v", r.UnlockAt, reset)
+	}
+	if d := r.FullyUnlockAt.Sub(reset); d < -time.Second || d > time.Second {
+		t.Errorf("fully_unlock_at=%v want 上游 ResetAt=%v", r.FullyUnlockAt, reset)
+	}
+}
+
 // TestModelLockViewLocked 全部参与选号的号都被该模型挡住 → locked（与 ModelBlocked 同义），
 // 最早解锁取最小 Until、全池解锁取最大 Until，原因取最早解锁账号的。
 func TestModelLockViewLocked(t *testing.T) {
