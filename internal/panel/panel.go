@@ -201,6 +201,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/request_metrics", p.withAuth(p.requestMetrics))
 	p.mux.HandleFunc("GET /panel/api/request_logs", p.withAuth(p.requestLogs))
 	p.mux.HandleFunc("GET /panel/api/credit_history", p.withAuth(p.creditHistory))
+	p.mux.HandleFunc("GET /panel/api/credit_trend", p.withAuth(p.creditTrend))
 	p.mux.HandleFunc("GET /panel/api/models", p.withAuth(p.models))
 	p.mux.HandleFunc("POST /panel/api/models/verify", p.withAuth(p.modelVerify))
 	p.mux.HandleFunc("POST /panel/api/login/start", p.withAuth(p.loginStart))
@@ -430,6 +431,7 @@ func (p *Panel) creditHistory(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{
 			"time":    e.Time,
 			"uid":     e.UID,
+			"realm":   e.Realm,
 			"account": nicks[e.UID],
 			"delta":   e.Delta,
 			"before":  e.Before,
@@ -440,6 +442,170 @@ func (p *Panel) creditHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": out, "limit": limit})
+}
+
+const maxCreditTrendDays = 3660
+
+type creditTrendBucket struct {
+	Added    float64 `json:"added"`
+	Consumed float64 `json:"consumed"`
+	Net      float64 `json:"net"`
+}
+
+type creditTrendPoint struct {
+	Date   string            `json:"date"`
+	CN     creditTrendBucket `json:"cn"`
+	Global creditTrendBucket `json:"global"`
+}
+
+type creditTrendTotals struct {
+	CN     creditTrendBucket `json:"cn"`
+	Global creditTrendBucket `json:"global"`
+}
+
+type creditTrendCoverage struct {
+	AddedSince      string  `json:"added_since,omitempty"`
+	ConsumedSince   string  `json:"consumed_since,omitempty"`
+	UnknownAdded    float64 `json:"unknown_added"`
+	UnknownConsumed float64 `json:"unknown_consumed"`
+}
+
+type creditTrendResponse struct {
+	From      string              `json:"from"`
+	To        string              `json:"to"`
+	Days      int                 `json:"days"`
+	Timezone  string              `json:"timezone"`
+	Series    []creditTrendPoint  `json:"series"`
+	Totals    creditTrendTotals   `json:"totals"`
+	Coverage  creditTrendCoverage `json:"coverage"`
+	Generated string              `json:"generated"`
+}
+
+// creditTrend 合并两套权威数据源：余额账本的正向变动作为「新增」，请求级
+// usage.credit 作为「消耗」。两者按服务端本地自然日与 cn/global 域聚合，并补齐
+// 查询区间内没有数据的日期，保证趋势图横轴连续。
+func (p *Panel) creditTrend(w http.ResponseWriter, r *http.Request) {
+	if p.cfg.CreditHistory == nil || p.cfg.Usage == nil {
+		writeErr(w, http.StatusNotImplemented, "credit trend not available")
+		return
+	}
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	q := r.URL.Query()
+	fromRaw, toRaw := strings.TrimSpace(q.Get("from")), strings.TrimSpace(q.Get("to"))
+
+	var from, to time.Time
+	if fromRaw != "" || toRaw != "" {
+		if fromRaw == "" || toRaw == "" {
+			writeErr(w, http.StatusBadRequest, "from and to are required together")
+			return
+		}
+		var err error
+		from, err = time.ParseInLocation("2006-01-02", fromRaw, time.Local)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid from date")
+			return
+		}
+		to, err = time.ParseInLocation("2006-01-02", toRaw, time.Local)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid to date")
+			return
+		}
+		if from.After(to) {
+			writeErr(w, http.StatusBadRequest, "from must not be after to")
+			return
+		}
+		if to.After(today) {
+			writeErr(w, http.StatusBadRequest, "to must not be in the future")
+			return
+		}
+	} else {
+		days := 30
+		if raw := strings.TrimSpace(q.Get("days")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || (n != 7 && n != 30 && n != 90) {
+				writeErr(w, http.StatusBadRequest, "days must be 7, 30, or 90")
+				return
+			}
+			days = n
+		}
+		to = today
+		from = to.AddDate(0, 0, -(days - 1))
+	}
+
+	dates := make([]string, 0, 32)
+	for d := from; !d.After(to); d = d.AddDate(0, 0, 1) {
+		if len(dates) >= maxCreditTrendDays {
+			writeErr(w, http.StatusBadRequest, "date range is too large")
+			return
+		}
+		dates = append(dates, d.Format("2006-01-02"))
+	}
+
+	series := make([]creditTrendPoint, len(dates))
+	index := make(map[string]int, len(dates))
+	for i, date := range dates {
+		series[i].Date = date
+		index[date] = i
+	}
+	coverage := creditTrendCoverage{}
+
+	addedRows, addedSince := p.cfg.CreditHistory.DailyAdded(dates[0], dates[len(dates)-1])
+	coverage.AddedSince = addedSince
+	for _, row := range addedRows {
+		i, ok := index[row.Date]
+		if !ok {
+			continue
+		}
+		switch row.Realm {
+		case credithist.RealmCN:
+			series[i].CN.Added += float64(row.Added)
+		case credithist.RealmGlobal:
+			series[i].Global.Added += float64(row.Added)
+		default:
+			coverage.UnknownAdded += float64(row.Added)
+		}
+	}
+
+	usedRows, usedSince := p.cfg.Usage.CreditDaily(dates[0], dates[len(dates)-1])
+	coverage.ConsumedSince = usedSince
+	for _, row := range usedRows {
+		i, ok := index[row.Date]
+		if !ok {
+			continue
+		}
+		switch row.Realm {
+		case credithist.RealmCN:
+			series[i].CN.Consumed += row.Credits
+		case credithist.RealmGlobal:
+			series[i].Global.Consumed += row.Credits
+		default:
+			coverage.UnknownConsumed += row.Credits
+		}
+	}
+
+	var totals creditTrendTotals
+	for i := range series {
+		series[i].CN.Net = series[i].CN.Added - series[i].CN.Consumed
+		series[i].Global.Net = series[i].Global.Added - series[i].Global.Consumed
+		totals.CN.Added += series[i].CN.Added
+		totals.CN.Consumed += series[i].CN.Consumed
+		totals.Global.Added += series[i].Global.Added
+		totals.Global.Consumed += series[i].Global.Consumed
+	}
+	totals.CN.Net = totals.CN.Added - totals.CN.Consumed
+	totals.Global.Net = totals.Global.Added - totals.Global.Consumed
+
+	writeJSON(w, http.StatusOK, creditTrendResponse{
+		From:      dates[0],
+		To:        dates[len(dates)-1],
+		Days:      len(dates),
+		Timezone:  now.Location().String(),
+		Series:    series,
+		Totals:    totals,
+		Coverage:  coverage,
+		Generated: now.Format(time.RFC3339),
+	})
 }
 
 // nicknames 池内 uid → 昵称映射（仅展示用，不含任何凭证）。
