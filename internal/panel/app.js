@@ -26,6 +26,7 @@ let reqFilter = { q: '', outcome: '' };
 let reqEntries = [];
 let usDim = 'account', usCreditDim = 'account', usSort = 'total';
 let usageData = null;
+let ptPreset = 30, ptFrom = '', ptTo = '', ptData = null;
 let reqRangeState = null; // 请求记录的时间范围（用量页的见 trangeState）
 
 const $ = id => document.getElementById(id);
@@ -273,22 +274,9 @@ function rateLimitMeta(row, now) {
     };
   }
   const title = [model, resetAt ? '上游重置：' + fmtLocalDateTime(resetAt) : '上游重置：时间未知'];
-  let detail;
-  if (until && resetAt && until < resetAt) {
-    // 双时钟（issue #171 问题二）：黄框出现/消失由 until 决定（网关为防超长
-    // 限流拖死全池，把重试封顶在 now+softRateMax），主文字却按 resetAt 显示，
-    // 导致「写的解封时间」与「实际掉框时刻」不一致。此时主文字同时明示两个
-    // 时刻与口径，倒计时跟随 until（与实际掉框一致，也与「模型与档位」页
-    // 锁池表的 until 口径对齐）。
-    const retryIn = until > now ? Math.round((until - now) / 1000) : 0;
-    detail = '网关 ' + fmtLocalDateTime(until) + ' 起重试' + (retryIn ? '（剩余 ' + dur(retryIn) + '）' : '') +
-      ' · 上游称 ' + fmtLocalDateTime(resetAt) + ' 恢复';
-    title.push('网关最早重试：' + fmtLocalDateTime(until));
-  } else {
-    detail = resetAt
-      ? '预计 ' + fmtLocalDateTime(resetAt) + ' 解封' + (remaining ? '（剩余 ' + dur(remaining) + '）' : '')
-      : (until ? '预计 ' + fmtLocalDateTime(until) + ' 恢复（剩余 ' + dur(remaining) + '）' : '预计解封时间未知');
-  }
+  const detail = resetAt
+    ? '预计 ' + fmtLocalDateTime(resetAt) + ' 解封' + (remaining ? '（剩余 ' + dur(remaining) + '）' : '')
+    : (until ? '预计 ' + fmtLocalDateTime(until) + ' 恢复（剩余 ' + dur(remaining) + '）' : '预计解封时间未知');
   return { model, kind, detail, title: title.join('\n') };
 }
 function rateLimitRowsHtml(rows, now) {
@@ -360,7 +348,7 @@ let lastPackagesAt = 0;
 let expFetching = false;                       // 到期卡片在途标记（防重复打上游）
 const EXP_FRESH_MS = 2 * 60 * 1000;            // 缓存新鲜窗口：2 分钟内复用
 
-const TITLES = { accounts: '账号池', usage: '用量', packages: '积分构成', taskscenter: '任务中心', models: '模型与档位', config: '配置', logs: '运行日志' };
+const TITLES = { accounts: '账号池', usage: '用量', points: '积分统计', packages: '积分构成', taskscenter: '任务中心', models: '模型与档位', config: '配置', logs: '运行日志' };
 function go(v) {
   view = v;
   document.querySelectorAll('.view').forEach(s => s.hidden = s.id !== 'view-' + v);
@@ -370,6 +358,7 @@ function go(v) {
   if (v === 'config') loadConfig();
   if (v === 'logs') loadLogs();
   if (v === 'usage') loadUsage();
+  if (v === 'points') loadCreditTrend();
   if (v === 'packages') loadPackages();
   // 到期提醒卡片：默认可见，进页面即用 overview 快照渲染（零上游请求，随首页统计
   // 每轮刷新）。不再「打开账号池就打上游」——逐账号实时查在账号多时会卡死面板。
@@ -1127,6 +1116,233 @@ async function loadCreditHistory() {
   try { d = await api('credit_history?limit=' + creditLimitValue()); } catch (e) { d = null; }
   renderCreditHistory(d);
 }
+
+/* ── 积分统计：余额正向变动（新增）+ 请求 usage.credit（消耗）──────── */
+function ptDateValue(d) {
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+function ptInitCustomDates() {
+  if (ptFrom && ptTo) return;
+  const to = new Date();
+  const from = new Date(to.getFullYear(), to.getMonth(), to.getDate());
+  from.setDate(from.getDate() - 29);
+  ptFrom = ptDateValue(from);
+  ptTo = ptDateValue(to);
+}
+function ptRenderRangeControls() {
+  document.querySelectorAll('#ptRange [data-pt-days]').forEach(btn => {
+    btn.classList.toggle('on', btn.dataset.ptDays === String(ptPreset));
+  });
+  const custom = $('ptCustom');
+  if (custom) custom.hidden = ptPreset !== 'custom';
+  if ($('ptFrom')) $('ptFrom').value = ptFrom;
+  if ($('ptTo')) $('ptTo').value = ptTo;
+}
+function ptValidateCustom() {
+  const fromEl = $('ptFrom'), toEl = $('ptTo');
+  if (!fromEl || !toEl) return false;
+  ptFrom = fromEl.value;
+  ptTo = toEl.value;
+  const bad = !/^\d{4}-\d{2}-\d{2}$/.test(ptFrom) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(ptTo) || ptFrom > ptTo;
+  fromEl.classList.toggle('pt-bad', bad);
+  toEl.classList.toggle('pt-bad', bad);
+  return !bad;
+}
+function ptRangeQuery() {
+  return ptPreset === 'custom'
+    ? 'from=' + encodeURIComponent(ptFrom) + '&to=' + encodeURIComponent(ptTo)
+    : 'days=' + encodeURIComponent(String(ptPreset));
+}
+function ptSigned(v) {
+  const n = Number(v || 0);
+  if (!Number.isFinite(n) || n === 0) return '0';
+  return (n > 0 ? '+' : '−') + fmtCredit(Math.abs(n));
+}
+function ptBucket(v) {
+  v = v || {};
+  const added = Number(v.added || 0), consumed = Number(v.consumed || 0);
+  const a = Number.isFinite(added) ? added : 0;
+  const c = Number.isFinite(consumed) ? consumed : 0;
+  return { added: a, consumed: c, net: a - c };
+}
+function ptDateLabel(date) {
+  const s = String(date || '');
+  return s.length >= 10 ? s.slice(5) : s;
+}
+function renderCreditTrendChart(hostId, noteId, series, realm) {
+  const host = $(hostId), note = $(noteId);
+  if (!host) return;
+  const name = realm === 'cn' ? '国内域' : '国际域';
+  const pts = (series || []).map(row => {
+    const b = ptBucket(row && row[realm]);
+    return { date: String(row && row.date || ''), added: b.added, consumed: b.consumed };
+  }).filter(p => p.date);
+  const totalAdd = pts.reduce((s, p) => s + p.added, 0);
+  const totalUse = pts.reduce((s, p) => s + p.consumed, 0);
+  if (note) note.textContent = '新增 ' + fmtCredit(totalAdd) + ' · 消耗 ' + fmtCredit(totalUse);
+  const max = Math.max(0, ...pts.map(p => Math.max(p.added, p.consumed)));
+  if (!pts.length || max <= 0) {
+    host.innerHTML = '<div class="pt-empty">所选区间暂无积分变动</div>';
+    return;
+  }
+
+  const narrow = matchMedia('(max-width: 760px)').matches;
+  const W = narrow ? 420 : 640, H = narrow ? 224 : 214;
+  const PL = narrow ? 46 : 52, PR = 14, PT = 16, PB = 30;
+  const iw = W - PL - PR, ih = H - PT - PB;
+  const n = pts.length;
+  const xOf = i => PL + (n === 1 ? iw / 2 : iw * i / (n - 1));
+  const yOf = v => PT + ih - ih * v / max;
+  const yBase = PT + ih;
+  let out = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' +
+    name + '每日积分新增与消耗趋势">';
+
+  for (let i = 0; i <= 4; i++) {
+    const y = PT + ih - ih * i / 4;
+    out += '<line class="gl" x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) +
+      '" y2="' + y.toFixed(1) + '"/>';
+    out += '<text class="tk" x="' + (PL - 6) + '" y="' + (y + 3.5).toFixed(1) +
+      '" text-anchor="end">' + esc(fmtCredit(max * i / 4)) + '</text>';
+  }
+
+  const pathFor = key => pts.map((p, i) =>
+    (i ? 'L' : 'M') + xOf(i).toFixed(1) + ' ' + yOf(p[key]).toFixed(1)).join(' ');
+  out += '<path class="pt-line-add" d="' + pathFor('added') + '"/>';
+  out += '<path class="pt-line-use" d="' + pathFor('consumed') + '"/>';
+  if (n <= 31) {
+    for (let i = 0; i < n; i++) {
+      const p = pts[i], x = xOf(i).toFixed(1);
+      out += '<circle class="pt-dot-add" cx="' + x + '" cy="' + yOf(p.added).toFixed(1) + '" r="2.3"/>';
+      out += '<circle class="pt-dot-use" cx="' + x + '" cy="' + yOf(p.consumed).toFixed(1) + '" r="2.3"/>';
+    }
+  }
+
+  out += '<line class="ax" x1="' + PL + '" y1="' + yBase + '" x2="' + (W - PR) + '" y2="' + yBase + '"/>';
+  const tickCount = Math.min(6, n);
+  const used = new Set();
+  for (let k = 0; k < tickCount; k++) {
+    const i = tickCount === 1 ? 0 : Math.round(k * (n - 1) / (tickCount - 1));
+    if (used.has(i)) continue;
+    used.add(i);
+    const x = xOf(i);
+    const anchor = x < PL + 12 ? 'start' : (x > W - PR - 12 ? 'end' : 'middle');
+    out += '<text class="tk" x="' + Math.max(PL, Math.min(W - PR, x)).toFixed(1) + '" y="' +
+      (yBase + 16) + '" text-anchor="' + anchor + '">' + esc(ptDateLabel(pts[i].date)) + '</text>';
+  }
+
+  for (let i = 0; i < n; i++) {
+    const left = i === 0 ? PL : (xOf(i - 1) + xOf(i)) / 2;
+    const right = i === n - 1 ? W - PR : (xOf(i) + xOf(i + 1)) / 2;
+    const p = pts[i];
+    out += '<rect class="pt-hit" x="' + left.toFixed(1) + '" y="' + PT + '" width="' +
+      Math.max(1, right - left).toFixed(1) + '" height="' + ih + '"><title>' + esc(p.date) +
+      '  新增 ' + esc(fmtCredit(p.added)) + ' / 消耗 ' + esc(fmtCredit(p.consumed)) +
+      ' / 净 ' + esc(ptSigned(p.added - p.consumed)) + '</title></rect>';
+  }
+  out += '</svg>';
+  host.innerHTML = out;
+}
+function renderCreditTrend(d) {
+  if (!d || !Array.isArray(d.series)) {
+    renderCreditTrendError('积分统计不可用');
+    return;
+  }
+  ptData = d;
+  const series = d.series;
+  const totals = d.totals || {};
+  const cn = ptBucket(totals.cn), gl = ptBucket(totals.global);
+  $('ptStats').innerHTML =
+    usKpi(fmtCredit(cn.added), '国内新增', 'c-ok', '余额正向变动') +
+    usKpi(fmtCredit(cn.consumed), '国内消耗', 'c-warn', '请求 usage.credit') +
+    usKpi(ptSigned(cn.net), '国内净变化', cn.net > 0 ? 'c-ok' : cn.net < 0 ? 'c-bad' : 'c-mute', '新增 − 消耗') +
+    usKpi(fmtCredit(gl.added), '国际新增', 'c-ok', '余额正向变动') +
+    usKpi(fmtCredit(gl.consumed), '国际消耗', 'c-warn', '请求 usage.credit') +
+    usKpi(ptSigned(gl.net), '国际净变化', gl.net > 0 ? 'c-ok' : gl.net < 0 ? 'c-bad' : 'c-mute', '新增 − 消耗');
+
+  $('ptNote').textContent = (d.from || '—') + ' → ' + (d.to || '—') + ' · ' + series.length + ' 天';
+  // 自定义控件以服务端实际日期为初值，避免浏览器与服务端跨时区时把“今天”
+  // 选到服务端尚未到达的日期。
+  if (ptPreset !== 'custom' && d.from && d.to) {
+    ptFrom = String(d.from);
+    ptTo = String(d.to);
+    ptRenderRangeControls();
+  }
+  const cov = d.coverage || {};
+  const cover = [];
+  cover.push(cov.added_since ? '新增记录自 ' + cov.added_since : '尚无积分新增记录');
+  cover.push(cov.consumed_since ? '消耗记录自 ' + cov.consumed_since : '尚无 usage.credit 样本');
+  const ua = Number(cov.unknown_added || 0), uc = Number(cov.unknown_consumed || 0);
+  if (ua || uc) cover.push('未归属域：新增 ' + fmtCredit(ua) + ' / 消耗 ' + fmtCredit(uc));
+  $('ptCoverage').textContent = cover.join(' · ');
+
+  renderCreditTrendChart('ptCnChart', 'ptCnNote', series, 'cn');
+  renderCreditTrendChart('ptGlobalChart', 'ptGlobalNote', series, 'global');
+  $('ptTableNote').textContent = series.length + ' 天 · 最新在前';
+  $('ptDailyBody').innerHTML = series.slice().reverse().map(row => {
+    const c = ptBucket(row && row.cn), g = ptBucket(row && row.global);
+    const net = v => '<span class="' + (v > 0 ? 'pt-net-pos' : v < 0 ? 'pt-net-neg' : '') +
+      '">' + esc(ptSigned(v)) + '</span>';
+    return '<tr>' +
+      '<td>' + esc(row && row.date || '—') + '</td>' +
+      '<td class="num pt-add">' + esc(fmtCredit(c.added)) + '</td>' +
+      '<td class="num pt-use">' + esc(fmtCredit(c.consumed)) + '</td>' +
+      '<td class="num">' + net(c.net) + '</td>' +
+      '<td class="num pt-add">' + esc(fmtCredit(g.added)) + '</td>' +
+      '<td class="num pt-use">' + esc(fmtCredit(g.consumed)) + '</td>' +
+      '<td class="num">' + net(g.net) + '</td>' +
+      '</tr>';
+  }).join('') || '<tr><td colspan="7" class="empty">所选区间暂无积分数据</td></tr>';
+}
+function renderCreditTrendError(msg) {
+  ptData = null;
+  $('ptNote').textContent = '—';
+  $('ptCoverage').textContent = msg || '积分统计不可用';
+  $('ptStats').innerHTML = '';
+  $('ptCnNote').textContent = '—';
+  $('ptGlobalNote').textContent = '—';
+  $('ptTableNote').textContent = '—';
+  const empty = '<div class="pt-empty">' + esc(msg || '积分统计不可用') + '</div>';
+  $('ptCnChart').innerHTML = empty;
+  $('ptGlobalChart').innerHTML = empty;
+  $('ptDailyBody').innerHTML = '<tr><td colspan="7" class="empty">' + esc(msg || '积分统计不可用') + '</td></tr>';
+}
+async function loadCreditTrend() {
+  if (ptPreset === 'custom' && !ptValidateCustom()) return;
+  try {
+    const d = await api('credit_trend?' + ptRangeQuery());
+    renderCreditTrend(d);
+  } catch (e) {
+    renderCreditTrendError('读取积分统计失败：' + (e && e.message || '未知错误'));
+  }
+}
+
+ptInitCustomDates();
+ptRenderRangeControls();
+document.querySelectorAll('#ptRange [data-pt-days]').forEach(btn => {
+  btn.onclick = () => {
+    const v = btn.dataset.ptDays;
+    ptPreset = v === 'custom' ? 'custom' : Number(v);
+    if (ptPreset === 'custom') ptInitCustomDates();
+    ptRenderRangeControls();
+    loadCreditTrend();
+  };
+});
+if ($('ptApply')) $('ptApply').onclick = () => {
+  if (!ptValidateCustom()) return;
+  loadCreditTrend();
+};
+if ($('btnPoints')) $('btnPoints').onclick = loadCreditTrend;
+let ptResizeTimer = null;
+addEventListener('resize', () => {
+  if (view !== 'points' || !ptData) return;
+  clearTimeout(ptResizeTimer);
+  ptResizeTimer = setTimeout(() => {
+    renderCreditTrendChart('ptCnChart', 'ptCnNote', ptData.series || [], 'cn');
+    renderCreditTrendChart('ptGlobalChart', 'ptGlobalNote', ptData.series || [], 'global');
+  }, 120);
+});
 
 /* reqMatch 请求记录筛选：q 对 IP/UA/模型/账号/请求 ID 做空格分词的 AND 包含匹配，
    outcome 精确匹配。两者都在已拉取的条目上做（最多 1000 条），不发新请求。 */
