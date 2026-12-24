@@ -149,11 +149,10 @@ type RateLimitedModel struct {
 	Model string `json:"model"`
 	// Kind 区分限流与模型不可用：6004 是 rate_limit，11102 是 model_unavailable。
 	Kind string `json:"kind"`
-	// Until 冷却到期时刻 = 该模型的独立冷却截止（modelCooldowns[m].Until，截断后），
-	// 多模型限流时不再等于 Status.Until（账号级）。
+	// Until 冷却到期时刻 = 该模型的权威恢复时刻（上游给出 reset_at 时取 reset_at，
+	// 否则取冷却记录自身的 Until），多模型限流时不再等于 Status.Until（账号级）。
 	Until time.Time `json:"until,omitempty"`
-	// ResetAt 上游「将在 … 重置」的原始墙钟（未经 soft_rate_max 截断）；
-	// 截断后 Until==ResetAt 时省略 ResetAt 让台账自然减少一列。
+	// ResetAt 兼容旧接口保留；权威截止与 Until 一致时省略，避免同一时刻重复展示。
 	ResetAt time.Time `json:"reset_at,omitempty"`
 	// Reason 触发原因（运维可读文案）。
 	Reason string `json:"reason,omitempty"`
@@ -165,10 +164,11 @@ type RateLimitedModel struct {
 //   - 11102 该后端无此模型：Until 为指数退避 TTL（6h 起、封顶 24h）；Hits 记录
 //     累计命中次数驱动退避（6004 无 hits 概念，Hits 恒 0）。
 type modelCooldown struct {
-	// Until 该模型的冷却截止（6004：now+min(resetAt-now, soft_rate_max)；11102：now+退避 TTL）。
+	// Until 该模型的冷却截止（6004：上游重置墙钟；11102：now+退避 TTL）。
 	Until time.Time
-	// ResetAt 上游「将在 … 重置」的原始墙钟（未经 soft_rate_max 截断）。
-	// 与 Until 的区别同：Until 可能截断，ResetAt 是上游权威恢复时刻。
+	// ResetAt 上游「将在 … 重置」的权威恢复时刻。模型级 6004 必须以它为准，
+	// 不能按 soft_rate_max 提前解封；旧版持久化记录可能仍是截断后的 Until，
+	// 因此所有读取路径统一经 modelCooldownDeadline 取权威截止。
 	// 11102 无重置文案，ResetAt 恒零值。
 	ResetAt time.Time
 	// Reason 触发原因（透出运维可读文案，同 Status.Reason）。
@@ -178,6 +178,17 @@ type modelCooldown struct {
 	// AuditOnly 为 true 时仅用于状态展示（例如无重置时间的 6004），
 	// healthyForModel 与 modelExempt 必须忽略它，避免改变选号行为。
 	AuditOnly bool
+}
+
+// modelCooldownDeadline 返回模型冷却的权威截止时刻。上游明确给出 reset_at 时
+// 它是唯一依据（6004 在恢复时刻前会被上游严格拒绝，提前重试没有意义）；
+// 没有 reset_at 的 11102 负缓存则使用自身 Until。该函数同时兼容旧版把 6004
+// Until 截断到 soft_rate_max 的持久化记录。
+func modelCooldownDeadline(until, resetAt time.Time) time.Time {
+	if !resetAt.IsZero() {
+		return resetAt
+	}
+	return until
 }
 
 // modelCostTTL 成本观测的有效期。取 6 小时：既覆盖"夜间免费"这类时段性优惠的
@@ -316,7 +327,7 @@ func (e *entry) modelExempt() bool {
 		return false
 	}
 	for _, mc := range e.modelCooldowns {
-		if !mc.AuditOnly && !mc.Until.IsZero() {
+		if !mc.AuditOnly && !modelCooldownDeadline(mc.Until, mc.ResetAt).IsZero() {
 			return true
 		}
 	}
@@ -333,7 +344,8 @@ func (e *entry) modelCooled(now time.Time, reqModel string) bool {
 	if !ok || mc.AuditOnly {
 		return false
 	}
-	return !mc.Until.IsZero() && now.Before(mc.Until)
+	deadline := modelCooldownDeadline(mc.Until, mc.ResetAt)
+	return !deadline.IsZero() && now.Before(deadline)
 }
 
 // healthyForModel 报告账号对指定 model 是否可选（含 6004 模型级独立冷却判定）：
@@ -391,7 +403,8 @@ func (e *entry) pruneExpiredModelCooldowns(now time.Time) {
 		return
 	}
 	for m, mc := range e.modelCooldowns {
-		if mc.Until.IsZero() || !now.Before(mc.Until) {
+		deadline := modelCooldownDeadline(mc.Until, mc.ResetAt)
+		if deadline.IsZero() || !now.Before(deadline) {
 			delete(e.modelCooldowns, m)
 		}
 	}
