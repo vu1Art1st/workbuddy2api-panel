@@ -911,12 +911,15 @@ http://127.0.0.1:7863/panel/
 | `./credit.sh` / `./credit.sh -json` | 积分日报（美化 / 原始 JSON） |
 | `python3 scripts/probe_active.py` | 活跃上报手动诊断 / 补跑（probe=只读 / report=单号上报 / unlock=单号领猫 / ALL=全池；写操作默认 dry-run，需 `--yes`） |
 | `python3 scripts/probe_max_tokens.py` | 探测各模型**真实输出上限**（区分静默钳制与模型主动收尾），`--panel-out` 结果可直接进面板展示（见下节） |
-| `python3 scripts/token_monitor_collector.py --once` | 一次运行 wb2api / Cobble / ARTEX / cc-switch / DeepSeekHarness 全部 Token Monitor 采集源 |
+| `python3 scripts/token_monitor_collector.py --all` | 一次性运行所有已配置 Token Monitor 采集源（包括 `enabled=false` 的来源） |
+| `python3 scripts/token_monitor_collector.py --once` | 一次运行所有已启用的 Token Monitor 采集源 |
 | `python3 scripts/normalize_token_monitor_history.py` | 只读生成 Token Monitor 历史归并备份；加 `--apply-api --yes` 才会删除并重放目标设备 |
 
 二进制不在 git 中：脚本首次使用自动 `go build` 对应 `cmd/*`（Docker 镜像内已预编译）。
 
 Token Monitor 采集配置优先读取 `scripts/token_monitor_collector.json`（已在 `.gitignore` 中排除，可保存 SSH 密码）。未创建时使用脚本默认值；可用 `--source wb2api,cobble` 只运行指定来源，或用 `--dry-run --print-payload` 做只读核对。
+
+统一采集器的设备命名与归属如下：`kali-artex`、`kali-cobble`、`kali-cc-switch`、`kali-deepseek-harness`、`kali-ghoul` 和 `desktop-nsh112h-wb2api`。Claude 统一由 Kali 的 cc-switch 源统计，wb2api UA 源排除 `codex`、`claude` 和 `go-http-client`，避免与桌面本机采集、cc-switch 和 Ghoul 重复计数；cc-switch 的 `provider_since` 用于排除此前已由 wb2api 统计的 wb2api provider 历史。Ghoul 源读取 `ghoul_bench` 测试库并记为 `ghoul-test`，正式库只采集 `2026-12-09T16:00:00Z` 之后的账本，Token 总量按 `input_tokens + output_tokens` 计算；bench 库不可用或主键重置时，会从本地 wb2api 日志对账 Kali `Go-http-client` 的 `cn:hy4flash-free` 用量。DSH 同时存在 projcache 会话快照和 transcript 时，以 transcript 逐消息事件为准；会话快照只补充没有 transcript 覆盖的会话，避免同一会话被重复累计。ARTEX、Cobble、DSH 默认拒绝在本地状态为空且远端无记录时推送空快照。
 
 ### 探测模型真实输出上限
 
@@ -986,7 +989,7 @@ python3 scripts/probe_max_tokens.py   --base http://127.0.0.1:7863/v1 --key sk-x
 
 上游 `429` + `code 6004` 是**该模型的使用量超限**（msg 通常带「将在 YYYY-MM-DD HH:MM:SS UTC+8 重置」），**不是账号整体被限流**。网关的处理：
 
-- **冷却到上游重置时间**：msg 带「将在 … 重置」时，账号冷却 `until` 精确等于该墙钟（按 UTC+8 解释），并封顶 `soft_rate_max`（默认 2h）
+- **冷却到上游重置时间**：msg 带「将在 … 重置」时，模型锁池严格持续到该墙钟（按 UTC+8 解释），不按 `soft_rate_max` 提前解封；上游在恢复时间前会严格拒绝重试
 - **切模型立即可用**：冷却由 6004 触发时会记录触发模型；同一账号改用**其他模型**请求时视为可用。同模型或未记录模型的冷却回到现状
 - **退回指数退避**：6004 无「将在 … 重置」文案，或非 6004 的普通软限流 → 仍是 `soft_rate`（600s 起，连续触发指数退避，封顶 `soft_rate_max`）
 
