@@ -22,6 +22,19 @@ DEFAULT_HUB_FILE = Path(
 )
 DEFAULT_OUT_DIR = REPO_ROOT / "data" / "token-monitor-history-normalized"
 DEFAULT_DEVICE_MAPPINGS = {
+    "desktop-nsh112h-wb2api": {
+        "go-http-client": "ARTEX",
+        "artex": "ARTEX",
+    },
+    "kali-artex": {
+        "artex-mobile": "ARTEX",
+        "artex": "ARTEX",
+    },
+    "kali-deepseek-harness": {
+        "deepseek-harness": "dsh",
+        "deepseekharness": "dsh",
+        "dsh": "dsh",
+    },
     "wb2api-ua-gateway": {
         "go-http-client": "ARTEX",
         "artex": "ARTEX",
