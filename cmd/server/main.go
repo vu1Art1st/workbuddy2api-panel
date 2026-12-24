@@ -320,6 +320,12 @@ func run() error {
 	// 旅行 / 保活 / 面板手动刷新全覆盖——上游只在少数渠道落金额日志，比对余额
 	// 是唯一可靠的口径。与 state/usage/request-logs 同目录，随 state_file 搬移。
 	creditHist := credithist.New(stateSibling(cfg.StateFile, "credit-history.json"), 2000)
+	creditHist.SetRealmResolver(func(uid string) string {
+		if st, ok := p.Status(uid); ok {
+			return st.Realm
+		}
+		return credithist.RealmUnknown
+	})
 	up.SetCreditObserver(creditHist.Observe)
 	log.Printf("[credithist] 积分历史已启用: %s", stateSibling(cfg.StateFile, "credit-history.json"))
 
