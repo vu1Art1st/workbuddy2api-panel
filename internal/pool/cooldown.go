@@ -202,10 +202,12 @@ func (p *Pool) Cooldown(uid string, kind CoolKind, d time.Duration, reason strin
 }
 
 // CooldownSoftForModel 429 的**模型级**软冷却入口（issue #31）：把该模型的冷却截止
-// 精确对齐到上游重置墙钟（不做指数堆加、不做 softStreak 计数）。
+// 严格对齐到上游重置墙钟（不做指数堆加、不做 softStreak 计数、不受 soft_rate_max
+// 提前解封）。
 //
-//   - resetAt 非零（带解析时间）→ modelCooldowns[model].Until = min(resetAt,
-//     now+softRateMax)，ResetAt 记录上游原始墙钟（台账 ResetAt）。不写 until
+//   - resetAt 非零（带解析时间）→ modelCooldowns[model].Until = resetAt，
+//     ResetAt 同步记录该权威墙钟。上游在恢复时间前会严格拒绝，模型锁池必须
+//     一直锁到 resetAt，不能用 soft_rate_max 截断后提前重试。不写 until
 //     （全账号级冷却不受模型级限流污染），切模型即可用（模型豁免）。
 //   - resetAt 零值（无时间文案）→ 有界退避：base 起按 softStreak 翻倍、封顶
 //     softRateMax，且**在软冷却中**（until 未到期）时不推进/不延长（兜底探测不再把
@@ -219,12 +221,17 @@ func (p *Pool) CooldownSoftForModel(uid string, base time.Duration, resetAt time
 	if e, ok := p.byUID[uid]; ok {
 		now := time.Now()
 		if !resetAt.IsZero() {
-			// 有上游重置时间：冷却截止 = min(resetAt, now+softRateMax)，不做指数放大。
+			// 有上游重置时间：模型级锁池严格持续到上游恢复时刻，不按
+			// soft_rate_max 截断，也不做指数放大。
+			until := resetAt
+			if !resetAt.After(now) {
+				until = now.Add(time.Millisecond)
+			}
 			if e.modelCooldowns == nil {
 				e.modelCooldowns = map[string]modelCooldown{}
 			}
 			e.modelCooldowns[model] = modelCooldown{
-				Until:   p.cappedSoftUntilLocked(now, resetAt),
+				Until:   until,
 				ResetAt: resetAt,
 				Reason:  reason,
 			}
@@ -258,7 +265,8 @@ func (p *Pool) RecordModelRateLimitAudit(uid, model, reason string) {
 		return
 	}
 	now := time.Now()
-	if old, exists := e.modelCooldowns[model]; exists && !old.AuditOnly && old.Until.After(now) {
+	if old, exists := e.modelCooldowns[model]; exists && !old.AuditOnly &&
+		modelCooldownDeadline(old.Until, old.ResetAt).After(now) {
 		return // 已有真实模型冷却，审计记录不得覆盖路由截止
 	}
 	until := e.until
@@ -421,8 +429,9 @@ func (p *Pool) ModelBlockedForRealm(model, realm string) ModelBlockStatus {
 				st.Reason = mc.Reason
 			}
 			// 取最早解封：那才是"再等多久值得重试"的答案。
-			if !mc.Until.IsZero() && (st.Until.IsZero() || mc.Until.Before(st.Until)) {
-				st.Until = mc.Until
+			deadline := modelCooldownDeadline(mc.Until, mc.ResetAt)
+			if !deadline.IsZero() && (st.Until.IsZero() || deadline.Before(st.Until)) {
+				st.Until = deadline
 			}
 		}
 	}
