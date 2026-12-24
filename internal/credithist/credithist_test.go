@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 // 首次见到账号只建基线：把历史余额误报成「刚获得」是最刺眼的错误，
@@ -177,5 +178,96 @@ func TestConcurrentObserve(t *testing.T) {
 		if v := l2.snapshot[fmt.Sprintf("u%d", i)]; v != 300 {
 			t.Fatalf("u%d 快照应为 300，得到 %d", i, v)
 		}
+	}
+}
+
+func TestDailyAddedSeparatesRealmsAndSurvivesEntryTrim(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credit-history.json")
+	l := New(path, 2)
+	d1 := time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local)
+	d2 := time.Date(2026, 12, 21, 9, 0, 0, 0, time.Local)
+	l.observeAt("cn1", RealmCN, 0, d1)
+	l.observeAt("gl1", RealmGlobal, 0, d1)
+	l.observeAt("cn1", RealmCN, 100, d1)
+	l.observeAt("gl1", RealmGlobal, 200, d1)
+	l.observeAt("cn1", RealmCN, 130, d1)     // +30，同一日合并
+	l.observeAt("gl1", RealmGlobal, 260, d2) // +60，新日期
+	l.observeAt("cn1", RealmCN, 90, d2)      // -40，仅流水，不计新增
+
+	if got := len(l.Read(0)); got != 2 {
+		t.Fatalf("明细上限 2 应只保留 2 条，得到 %d", got)
+	}
+	rows, since := l.DailyAdded("2026-12-20", "2026-12-21")
+	if since != "2026-12-20" {
+		t.Fatalf("since=%q want 2026-12-20", since)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("日汇总应有 3 行，得到 %+v", rows)
+	}
+	want := map[string]int64{
+		"2026-12-20|cn":     130,
+		"2026-12-20|global": 200,
+		"2026-12-21|global": 60,
+	}
+	for _, row := range rows {
+		if want[row.Date+"|"+row.Realm] != row.Added {
+			t.Fatalf("日汇总 %+v 不符，want=%v", row, want)
+		}
+	}
+
+	l2 := New(path, 2)
+	rows2, _ := l2.DailyAdded("", "")
+	if len(rows2) != 3 {
+		t.Fatalf("重启后应保留 3 行日汇总（不受明细截断影响），得到 %+v", rows2)
+	}
+}
+
+func TestLegacyLedgerBackfillsRealmAndDaily(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credit-history.json")
+	t1 := time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local).Format(time.RFC3339)
+	t2 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.Local).Format(time.RFC3339)
+	legacy := fmt.Sprintf(`{"version":1,"snapshot":{"u1":130,"u2":220},"entries":[`+
+		`{"time":%q,"uid":"u1","delta":100,"before":0,"after":100},`+
+		`{"time":%q,"uid":"u2","delta":20,"before":200,"after":220}]}`, t1, t2)
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := New(path, 100)
+	l.SetRealmResolver(func(uid string) string {
+		if uid == "u1" {
+			return RealmCN
+		}
+		return RealmGlobal
+	})
+	rows, _ := l.DailyAdded("", "")
+	if len(rows) != 2 {
+		t.Fatalf("旧账本回填后应有 2 个域日汇总，得到 %+v", rows)
+	}
+	got := map[string]int64{}
+	for _, row := range rows {
+		got[row.Realm] = row.Added
+	}
+	if got[RealmCN] != 100 || got[RealmGlobal] != 20 {
+		t.Fatalf("旧账本域回填不符: %+v", got)
+	}
+	entries := l.Read(0)
+	if entries[0].Realm != RealmGlobal || entries[1].Realm != RealmCN {
+		t.Fatalf("旧流水域未回填: %+v", entries)
+	}
+
+	l2 := New(path, 100)
+	rows2, _ := l2.DailyAdded("", "")
+	if len(rows2) != 2 || rows2[0].Realm != RealmCN || rows2[1].Realm != RealmGlobal {
+		t.Fatalf("回填结果未持久化: %+v", rows2)
+	}
+}
+
+func TestUnknownRealmIsNotMixedIntoDomains(t *testing.T) {
+	l := New("", 100)
+	l.observeAt("ghost", "", 0, time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local))
+	l.observeAt("ghost", "", 50, time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local))
+	rows, _ := l.DailyAdded("2026-12-20", "2026-12-20")
+	if len(rows) != 1 || rows[0].Realm != RealmUnknown || rows[0].Added != 50 {
+		t.Fatalf("未知域应单独保留，得到 %+v", rows)
 	}
 }
