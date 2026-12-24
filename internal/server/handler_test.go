@@ -741,7 +741,8 @@ func TestChat429Code14018UsesHardCreditCooldown(t *testing.T) {
 // +「将在 … 重置」→ 冷却 until 精确等于解析时间（而非 600s 固定基数/指数退避），
 // 且记录触发模型 → 同模型请求仍被冷却、切模型请求按豁免可选。
 func TestChat6004ModelResetCoolsToParsedTime(t *testing.T) {
-	// 用未来 5 分钟的重置时间（wall-clock）构造上游响应。
+	// 用未来 5 分钟的重置时间（wall-clock）构造上游响应，并把网关软冷却封顶压到
+	// 1 分钟：模型锁池仍必须严格锁到上游恢复时刻，不能被网关重试时间提前解封。
 	reset := time.Now().Add(5 * time.Minute)
 	ts := reset.In(upstream.SoftRateResetLoc()).Format("2006-01-02 15:04:05")
 	var calls int
@@ -758,6 +759,7 @@ func TestChat6004ModelResetCoolsToParsedTime(t *testing.T) {
 	)
 	p.SetCredits("bad", 2000, 0)
 	p.SetCredits("good", 1000, 0)
+	p.SetSoftRateMax(time.Minute)
 	// 隔离对 breaker 的干扰：熔断阈值默认 3，一次失败不触发。
 	h := NewHandler(Config{Pool: p, Upstream: up})
 	req := httptest.NewRequest("POST", "/v1/chat/completions",
@@ -777,6 +779,9 @@ func TestChat6004ModelResetCoolsToParsedTime(t *testing.T) {
 	}
 	if d := st.RateLimitedModels[0].Until.Sub(reset); d < -time.Second || d > time.Second {
 		t.Errorf("model until=%v want ~reset=%v (diff %v)", st.RateLimitedModels[0].Until, reset, d)
+	}
+	if !st.RateLimitedModels[0].ResetAt.IsZero() {
+		t.Errorf("状态台账不应再返回网关重试/上游恢复双时间: %+v", st.RateLimitedModels[0])
 	}
 	// 记录触发模型（bad 池内 private 字段需经 Status 不可见，改用行为断言）：
 	// 同模型 glm-5.3 的请求不应选中 bad（仍冷却）；
