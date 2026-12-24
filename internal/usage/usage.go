@@ -440,6 +440,15 @@ type CreditAgg struct {
 	CacheHitRate       float64 `json:"cache_hit_rate,omitempty"`
 }
 
+// CreditDay 按本地自然日与域聚合的积分消耗。Credits 来自请求级
+// usage.credit；Samples 是该日明确返回 credit 的请求样本数。
+type CreditDay struct {
+	Date    string  `json:"date"`
+	Realm   string  `json:"realm"`
+	Credits float64 `json:"credits"`
+	Samples int64   `json:"samples"`
+}
+
 type creditAcc struct {
 	CreditAgg
 }
@@ -462,6 +471,71 @@ func (a *creditAcc) finish() CreditAgg {
 		out.CacheHitRate = float64(a.CacheHitTokens) / float64(total) * 100
 	}
 	return out
+}
+
+// CreditDaily 返回 [fromDay, toDay]（YYYY-MM-DD，闭区间）内的积分消耗日汇总。
+// 小时桶按发生日期合并，90 天前折叠出的日桶同样参与；since 是记录器里最早
+// 带 credit 样本的日期，不受本次查询区间影响。
+func (r *Recorder) CreditDaily(fromDay, toDay string) (rows []CreditDay, since string) {
+	if r == nil {
+		return []CreditDay{}, ""
+	}
+	r.mu.Lock()
+	bs := make([]bucket, 0, len(r.buckets))
+	for _, b := range r.buckets {
+		bs = append(bs, *b)
+	}
+	r.mu.Unlock()
+
+	type agg struct {
+		credits float64
+		samples int64
+	}
+	byKey := map[string]agg{}
+	for i := range bs {
+		b := &bs[i]
+		if b.CRN <= 0 {
+			continue
+		}
+		ts, ok := bucketTime(b.Scope)
+		if !ok {
+			continue
+		}
+		date := ts.Format(dayLayout)
+		if since == "" || date < since {
+			since = date
+		}
+		if fromDay != "" && date < fromDay {
+			continue
+		}
+		if toDay != "" && date > toDay {
+			continue
+		}
+		realm := strings.ToLower(strings.TrimSpace(b.Realm))
+		if realm != "cn" && realm != "global" {
+			realm = "unknown"
+		}
+		key := date + "|" + realm
+		a := byKey[key]
+		a.credits += b.CR
+		a.samples += b.CRN
+		byKey[key] = a
+	}
+	rows = make([]CreditDay, 0, len(byKey))
+	for key, a := range byKey {
+		date, realm, ok := strings.Cut(key, "|")
+		if !ok {
+			continue
+		}
+		rows = append(rows, CreditDay{Date: date, Realm: realm, Credits: a.credits, Samples: a.samples})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Date != rows[j].Date {
+			return rows[i].Date < rows[j].Date
+		}
+		return rows[i].Realm < rows[j].Realm
+	})
+	return rows, since
 }
 
 // Snapshot 面板一次拉取的全部用量视图数据。
