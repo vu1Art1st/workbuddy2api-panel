@@ -28,7 +28,7 @@ ua_REPO_ROOT = ua_SCRIPT_DIR.parent
 ua_DEFAULT_CONFIG_PATH = ua_SCRIPT_DIR / 'token_monitor_ua_exporter.json'
 ua_DEFAULT_LOG_GLOB = ua_REPO_ROOT.parent / 'wb2api-panel-windows-amd64' / 'data' / 'request-logs' / 'requests-*.jsonl'
 ua_DEFAULT_STATE_FILE = ua_REPO_ROOT.parent / 'wb2api-panel-windows-amd64' / 'data' / 'token-monitor-ua-state.json'
-ua_DEFAULT_PRICING_BINARY = ua_REPO_ROOT.parent / 'Token-Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
+ua_DEFAULT_PRICING_BINARY = ua_REPO_ROOT.parent / 'Token Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
 ua_PAYLOAD_MAX_BYTES = 900000
 ua_STATE_VERSION = 2
 ua_HEAD_SAMPLE_BYTES = 256
@@ -426,11 +426,14 @@ class ua_PricingProvider:
         self.concurrency = max(1, int(config.get('pricing_concurrency') or 6))
         self.offline = config.get('pricing_offline', True) is not False
         self.warned_missing = False
+        self.binary_available = bool(self.binary and self.binary.exists())
 
     def _cache_valid(self, entry: Any) -> bool:
         if not isinstance(entry, dict):
             return False
         rates = entry.get('rates')
+        if not (isinstance(rates, dict) and rates) and entry.get('binaryAvailable') is not True:
+            return False
         ttl_seconds = self.ttl_seconds if isinstance(rates, dict) and rates else self.failure_ttl_seconds
         fetched = entry.get('fetchedAt')
         if not isinstance(fetched, str):
@@ -497,6 +500,11 @@ class ua_PricingProvider:
         if self.max_lookups_per_run > 0 and len(pending) > self.max_lookups_per_run:
             deferred = len(pending) - self.max_lookups_per_run
             pending = pending[:self.max_lookups_per_run]
+        if pending and not self.binary_available:
+            if not self.warned_missing:
+                print(f'{self.log_prefix} pricing disabled: missing {self.binary}', file=sys.stderr)
+                self.warned_missing = True
+            return resolved
         if pending:
             print(f'{self.log_prefix} pricing start: cached={cached_count} lookups={len(pending)} deferred={deferred} low_token_skipped={skipped_low_tokens}', flush=True)
         if pending:
@@ -510,7 +518,7 @@ class ua_PricingProvider:
                     except Exception as exc:
                         print(f'{self.log_prefix} pricing lookup failed for {model}: {exc}', file=sys.stderr)
                         rates = None
-                    self.cache[model] = {'fetchedAt': ua_iso_z(self.now), 'rates': rates}
+                    self.cache[model] = {'fetchedAt': ua_iso_z(self.now), 'rates': rates, 'binaryAvailable': self.binary_available}
                     if rates:
                         resolved[model] = rates
                     print(f"{self.log_prefix} pricing {completed_count}/{len(pending)} {model}: {('ok' if rates else 'not found')}", flush=True)
@@ -1018,9 +1026,9 @@ cobble_SCRIPT_DIR = Path(__file__).resolve().parent
 cobble_REPO_ROOT = cobble_SCRIPT_DIR.parent
 cobble_DEFAULT_CONFIG_PATH = cobble_SCRIPT_DIR / 'cobble_token_monitor_exporter.json'
 cobble_DEFAULT_STATE_FILE = cobble_REPO_ROOT.parent / 'wb2api-panel-windows-amd64' / 'data' / 'cobble-token-monitor-state.json'
-cobble_DEFAULT_PRICING_BINARY = cobble_REPO_ROOT.parent / 'Token-Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
+cobble_DEFAULT_PRICING_BINARY = cobble_REPO_ROOT.parent / 'Token Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
 cobble_STATE_VERSION = 1
-cobble_DEFAULT_CONFIG: dict[str, Any] = {'ssh_host': '192.0.2.10', 'ssh_port': 22, 'ssh_user': 'your-user', 'ssh_password': '', 'ssh_password_env': 'COBBLE_SSH_PASSWORD', 'ssh_key_file': '', 'ssh_timeout_seconds': 10, 'remote_globs': ['/home/your-user/Cobble/data/model-calls/model-calls.jsonl', '/home/your-user/Cobble/runs/*/data/model-calls/model-calls.jsonl', '/home/your-user/Desktop/Cobble/data/model-calls/model-calls.jsonl', '/home/your-user/Desktop/Cobble/runs/*/data/model-calls/model-calls.jsonl'], 'remote_sqlite_globs': ['/home/your-user/Cobble/control-plane/data/cairnre.sqlite3', '/home/your-user/Cobble/task/*/data/cairnre.sqlite3', '/home/your-user/Cobble-worktrees/*/control-plane/data/cairnre.sqlite3', '/home/your-user/Desktop/Cobble/control-plane/data/cairnre.sqlite3', '/home/your-user/Desktop/Cobble/task/*/data/cairnre.sqlite3', '/home/your-user/Desktop/Cobble-worktrees/*/control-plane/data/cairnre.sqlite3'], 'hub_url': 'http://127.0.0.1:17321', 'state_file': str(cobble_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'cobble-vm', 'hostname': 'localhost', 'client_id': 'cobble', 'client_labels': {}, 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'history_daily_max_days': 370, 'payload_max_bytes': 900000, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(cobble_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 8, 'pricing_concurrency': 6, 'pricing_offline': True}
+cobble_DEFAULT_CONFIG: dict[str, Any] = {'ssh_host': '192.0.2.10', 'ssh_port': 22, 'ssh_user': 'your-user', 'ssh_password': '', 'ssh_password_env': 'COBBLE_SSH_PASSWORD', 'ssh_key_file': '', 'ssh_timeout_seconds': 10, 'remote_globs': ['/home/your-user/Cobble/data/model-calls/model-calls.jsonl', '/home/your-user/Cobble/runs/*/data/model-calls/model-calls.jsonl', '/home/your-user/Desktop/Cobble/data/model-calls/model-calls.jsonl', '/home/your-user/Desktop/Cobble/runs/*/data/model-calls/model-calls.jsonl'], 'remote_sqlite_globs': ['/home/your-user/Cobble/control-plane/data/cairnre.sqlite3', '/home/your-user/Cobble/task/*/data/cairnre.sqlite3', '/home/your-user/Cobble-worktrees/*/control-plane/data/cairnre.sqlite3', '/home/your-user/Desktop/Cobble/control-plane/data/cairnre.sqlite3', '/home/your-user/Desktop/Cobble/task/*/data/cairnre.sqlite3', '/home/your-user/Desktop/Cobble-worktrees/*/control-plane/data/cairnre.sqlite3'], 'allow_empty_snapshot': False, 'hub_url': 'http://127.0.0.1:17321', 'state_file': str(cobble_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'cobble-vm', 'hostname': 'localhost', 'client_id': 'cobble', 'client_labels': {}, 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'history_daily_max_days': 370, 'payload_max_bytes': 900000, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(cobble_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 8, 'pricing_concurrency': 6, 'pricing_offline': True}
 cobble_REMOTE_COLLECTOR = '\nimport glob\nimport json\nimport os\nimport sqlite3\nimport sys\n\nselection = json.loads(sys.argv[1])\nif isinstance(selection, list):\n    selection = {"globs": selection, "sqlite_globs": []}\npatterns = selection.get("globs") or []\nsqlite_patterns = selection.get("sqlite_globs") or []\nrecords = []\nfiles = []\nerrors = []\nfor pattern in patterns:\n    for path in sorted(glob.glob(pattern)):\n        if not os.path.isfile(path):\n            continue\n        info = {"path": path, "lines": 0, "bytes": os.path.getsize(path)}\n        try:\n            handle = open(path, "r", encoding="utf-8", errors="replace")\n        except OSError as exc:\n            errors.append({"path": path, "error": str(exc)})\n            continue\n        with handle:\n            for line_no, line in enumerate(handle, 1):\n                info["lines"] += 1\n                line = line.strip()\n                if not line:\n                    continue\n                try:\n                    obj = json.loads(line)\n                except Exception as exc:\n                    errors.append({"path": path, "line": line_no, "error": str(exc)})\n                    continue\n                usage = obj.get("usage") or {}\n                if not isinstance(usage, dict):\n                    usage = {}\n                cache_read = (\n                    usage.get("cache_read_input_tokens")\n                    or usage.get("cache_read_tokens")\n                    or 0\n                )\n                cache_write = (\n                    usage.get("cache_creation_input_tokens")\n                    or usage.get("cache_write_tokens")\n                    or 0\n                )\n                if "/runs/" in path:\n                    source = path.split("/runs/", 1)[1].split("/data/model-calls/", 1)[0]\n                elif path.endswith("/data/model-calls/model-calls.jsonl"):\n                    source = "main"\n                else:\n                    source = os.path.dirname(path)\n                records.append({\n                    "id": str(obj.get("call_id") or (path + ":" + str(line_no))),\n                    "timestamp": str(obj.get("timestamp") or ""),\n                    "model": str(obj.get("model") or ""),\n                    "prompt_tokens": int(usage.get("prompt_tokens") or 0),\n                    "completion_tokens": int(usage.get("completion_tokens") or 0),\n                    "total_tokens": int(usage.get("total_tokens") or 0),\n                    "cache_read": int(cache_read or 0),\n                    "cache_write": int(cache_write or 0),\n                    "duration_ms": int(obj.get("duration_ms") or 0),\n                    "attempts": int(obj.get("attempts") or 0),\n                    "error": str(obj.get("error") or ""),\n                    "source": source,\n                })\n        files.append(info)\n\nfor pattern in sqlite_patterns:\n    for path in sorted(glob.glob(pattern)):\n        if not os.path.isfile(path):\n            continue\n        info = {"path": path, "kind": "sqlite", "rows": 0, "bytes": os.path.getsize(path)}\n        try:\n            uri = "file:" + path.replace("?", "%3F") + "?mode=ro"\n            connection = sqlite3.connect(uri, uri=True, timeout=5)\n            connection.row_factory = sqlite3.Row\n        except Exception as exc:\n            errors.append({"path": path, "error": str(exc)})\n            continue\n        try:\n            tables = {\n                row[0]\n                for row in connection.execute(\n                    "SELECT name FROM sqlite_master WHERE type = \'table\'"\n                )\n            }\n            if "llm_calls" not in tables:\n                continue\n            attempt_count = (\n                "(SELECT COUNT(*) FROM llm_attempts a WHERE a.call_id = c.id)"\n                if "llm_attempts" in tables\n                else "0"\n            )\n            query = \'\'\'\n                SELECT c.id, c.created_at, c.model, c.input_tokens,\n                       c.output_tokens, c.total_tokens, c.cache_read_tokens,\n                       c.cache_write_tokens, c.elapsed_ms, c.error_category,\n                       c.error_code, %s AS attempts\n                FROM llm_calls c\n                ORDER BY c.created_at, c.id\n            \'\'\' % attempt_count\n            for row in connection.execute(query):\n                error_parts = [str(value or "") for value in (row[9], row[10])]\n                records.append({\n                    "id": str(row[0] or ""),\n                    "timestamp": str(row[1] or ""),\n                    "model": str(row[2] or ""),\n                    "prompt_tokens": int(row[3] or 0),\n                    "completion_tokens": int(row[4] or 0),\n                    "total_tokens": int(row[5] or 0),\n                    "cache_read": int(row[6] or 0),\n                    "cache_write": int(row[7] or 0),\n                    "duration_ms": int(row[8] or 0),\n                    "attempts": int(row[11] or 0),\n                    "error": ": ".join(value for value in error_parts if value),\n                    "source": "sqlite:" + path,\n                })\n                info["rows"] += 1\n        except Exception as exc:\n            errors.append({"path": path, "error": str(exc)})\n        finally:\n            connection.close()\n        files.append(info)\nprint(json.dumps({"records": records, "files": files, "errors": errors}, ensure_ascii=True))\n'
 
 class cobble_ConfigError(RuntimeError):
@@ -1140,6 +1148,7 @@ def cobble_load_config(args: argparse.Namespace) -> dict[str, Any]:
     config['pricing_max_lookups_per_run'] = max(0, int(config.get('pricing_max_lookups_per_run') or 0))
     config['pricing_concurrency'] = max(1, int(config.get('pricing_concurrency') or 6))
     config['pricing_offline'] = config.get('pricing_offline') is not False
+    config['allow_empty_snapshot'] = bool(config.get('allow_empty_snapshot'))
     if not config['ssh_host']:
         raise cobble_ConfigError('ssh_host is required')
     if not config['ssh_user']:
@@ -1349,7 +1358,10 @@ def cobble_run_cycle(config: dict[str, Any], args: argparse.Namespace) -> int:
     else:
         state = cobble_load_state(state_path)
     remote = cobble_collect_remote(config)
-    stats = cobble_ingest_records(state, remote.get('records') or [], config)
+    records = remote.get('records') or []
+    if not records and not state['days'] and (not config['allow_empty_snapshot']):
+        raise cobble_ConfigError('remote collector returned no records while local state is empty; set allow_empty_snapshot=true after confirming the source is really empty')
+    stats = cobble_ingest_records(state, records, config)
     now = dt.datetime.now(dt.timezone.utc)
     model_totals = cobble_collect_model_totals(state)
     models_by_volume = [model for (model, _) in sorted(model_totals.items(), key=lambda item: (-item[1], item[0]))]
@@ -1431,9 +1443,9 @@ artex_SCRIPT_DIR = Path(__file__).resolve().parent
 artex_REPO_ROOT = artex_SCRIPT_DIR.parent
 artex_DEFAULT_CONFIG_PATH = artex_SCRIPT_DIR / 'artex_mobile_token_monitor_exporter.json'
 artex_DEFAULT_STATE_FILE = artex_REPO_ROOT.parent / 'wb2api-panel-windows-amd64' / 'data' / 'artex-mobile-token-monitor-state.json'
-artex_DEFAULT_PRICING_BINARY = artex_REPO_ROOT.parent / 'Token-Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
+artex_DEFAULT_PRICING_BINARY = artex_REPO_ROOT.parent / 'Token Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
 artex_STATE_VERSION = 1
-artex_DEFAULT_CONFIG: dict[str, Any] = {'ssh_host': '192.0.2.10', 'ssh_port': 22, 'ssh_user': 'your-user', 'ssh_password': '', 'ssh_password_env': 'ARTEX_SSH_PASSWORD', 'ssh_key_file': '', 'ssh_timeout_seconds': 10, 'remote_dir': '/home/your-user/Desktop/ARTEX', 'docker_container': 'artex-postgres-1', 'profile_names': [], 'hub_url': 'http://127.0.0.1:17321', 'state_file': str(artex_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'artex-mobile-cloud', 'hostname': 'localhost', 'client_id': 'artex', 'client_labels': {'artex-mobile': 'ARTEX', 'artex': 'ARTEX'}, 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'history_daily_max_days': 370, 'payload_max_bytes': 900000, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(artex_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 8, 'pricing_concurrency': 6, 'pricing_offline': True}
+artex_DEFAULT_CONFIG: dict[str, Any] = {'ssh_host': '192.0.2.10', 'ssh_port': 22, 'ssh_user': 'your-user', 'ssh_password': '', 'ssh_password_env': 'ARTEX_SSH_PASSWORD', 'ssh_key_file': '', 'ssh_timeout_seconds': 10, 'remote_dir': '/home/your-user/Desktop/ARTEX', 'docker_container': 'artex-postgres-1', 'profile_names': [], 'allow_empty_snapshot': False, 'hub_url': 'http://127.0.0.1:17321', 'state_file': str(artex_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'artex-mobile-cloud', 'hostname': 'localhost', 'client_id': 'artex', 'client_labels': {'artex-mobile': 'ARTEX', 'artex': 'ARTEX'}, 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'history_daily_max_days': 370, 'payload_max_bytes': 900000, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(artex_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 8, 'pricing_concurrency': 6, 'pricing_offline': True}
 
 class artex_ConfigError(RuntimeError):
     pass
@@ -1552,6 +1564,7 @@ def artex_load_config(args: argparse.Namespace) -> dict[str, Any]:
     config['pricing_max_lookups_per_run'] = max(0, int(config.get('pricing_max_lookups_per_run') or 0))
     config['pricing_concurrency'] = max(1, int(config.get('pricing_concurrency') or 6))
     config['pricing_offline'] = config.get('pricing_offline') is not False
+    config['allow_empty_snapshot'] = bool(config.get('allow_empty_snapshot'))
     if not config['ssh_host']:
         raise artex_ConfigError('ssh_host is required')
     if not config['ssh_user']:
@@ -1776,6 +1789,8 @@ def artex_run_cycle(config: dict[str, Any], args: argparse.Namespace) -> int:
     else:
         state = artex_load_state(state_path)
     rows = artex_remote_query(config, int(state['last_id']))
+    if not rows and not state['days'] and (not config['allow_empty_snapshot']):
+        raise artex_ConfigError('remote query returned no rows while local state is empty; set allow_empty_snapshot=true after confirming the source is really empty')
     stats = artex_ingest_rows(state, rows, config)
     now = dt.datetime.now(dt.timezone.utc)
     model_totals = artex_collect_model_totals(state)
@@ -1853,9 +1868,9 @@ cc_SCRIPT_DIR = Path(__file__).resolve().parent
 cc_REPO_ROOT = cc_SCRIPT_DIR.parent
 cc_DEFAULT_CONFIG_PATH = cc_SCRIPT_DIR / 'cc_switch_token_monitor_exporter.json'
 cc_DEFAULT_STATE_FILE = cc_REPO_ROOT.parent / 'wb2api-panel-windows-amd64' / 'data' / 'cc-switch-token-monitor-state.json'
-cc_DEFAULT_PRICING_BINARY = cc_REPO_ROOT.parent / 'Token-Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
+cc_DEFAULT_PRICING_BINARY = cc_REPO_ROOT.parent / 'Token Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
 cc_STATE_VERSION = 1
-cc_DEFAULT_CONFIG: dict[str, Any] = {'ssh_host': '192.0.2.10', 'ssh_port': 22, 'ssh_user': 'your-user', 'ssh_password': '', 'ssh_password_env': 'CC_SWITCH_SSH_PASSWORD', 'ssh_key_file': '', 'ssh_timeout_seconds': 10, 'remote_db_globs': ['/home/your-user/.cc-switch/cc-switch.db'], 'app_types': ['claude'], 'data_sources': ['proxy'], 'lookback_days': 370, 'max_rows': 50000, 'exclude_provider_names': ['wb2api', 'wb2api-*'], 'unknown_provider_policy': 'exclude', 'client_prefix': 'cc-switch', 'client_labels': {}, 'allow_empty_snapshot': False, 'hub_url': 'http://127.0.0.1:17321', 'state_file': str(cc_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'local-cc-switch', 'hostname': 'localhost', 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'history_daily_max_days': 370, 'payload_max_bytes': 900000, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(cc_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 8, 'pricing_concurrency': 6, 'pricing_offline': True}
+cc_DEFAULT_CONFIG: dict[str, Any] = {'ssh_host': '192.0.2.10', 'ssh_port': 22, 'ssh_user': 'your-user', 'ssh_password': '', 'ssh_password_env': 'CC_SWITCH_SSH_PASSWORD', 'ssh_key_file': '', 'ssh_timeout_seconds': 10, 'remote_db_globs': ['/home/your-user/.cc-switch/cc-switch.db'], 'app_types': ['claude'], 'data_sources': ['proxy'], 'lookback_days': 370, 'max_rows': 50000, 'exclude_provider_names': ['wb2api', 'wb2api-*'], 'unknown_provider_policy': 'exclude', 'client_prefix': 'cc-switch', 'client_id': '', 'provider_since': {}, 'client_labels': {}, 'allow_empty_snapshot': False, 'hub_url': 'http://127.0.0.1:17321', 'state_file': str(cc_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'local-cc-switch', 'hostname': 'localhost', 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'history_daily_max_days': 370, 'payload_max_bytes': 900000, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(cc_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 8, 'pricing_concurrency': 6, 'pricing_offline': True}
 cc_REMOTE_COLLECTOR = '\nimport glob\nimport json\nimport os\nimport sqlite3\nimport sys\nimport time\n\nselection = json.loads(sys.argv[1])\npaths = []\nfor pattern in selection.get("db_globs") or []:\n    paths.extend(sorted(glob.glob(pattern)))\npaths = sorted({path for path in paths if os.path.isfile(path)})\n\napp_types = [str(value) for value in selection.get("app_types") or []]\ndata_sources = [str(value) for value in selection.get("data_sources") or []]\nlookback_days = max(1, int(selection.get("lookback_days") or 370))\nmax_rows = max(1, int(selection.get("max_rows") or 50000))\noffset_minutes = int(selection.get("utc_offset_minutes") or 0)\ncutoff = int(time.time()) - lookback_days * 86400\n\nrows = []\nfiles = []\nerrors = []\nfor path in paths:\n    info = {"path": path, "rows": 0, "bytes": os.path.getsize(path)}\n    try:\n        uri = "file:" + path.replace("?", "%3F").replace("#", "%23") + "?mode=ro"\n        connection = sqlite3.connect(uri, uri=True, timeout=8)\n        connection.row_factory = sqlite3.Row\n        connection.execute("PRAGMA busy_timeout = 8000")\n        tables = {\n            row[0]\n            for row in connection.execute(\n                "SELECT name FROM sqlite_master WHERE type = \'table\'"\n            )\n        }\n        if "proxy_request_logs" not in tables:\n            raise RuntimeError("proxy_request_logs table is missing")\n        columns = {\n            row[1]\n            for row in connection.execute("PRAGMA table_info(proxy_request_logs)")\n        }\n        semantics_expr = (\n            "l.input_token_semantics"\n            if "input_token_semantics" in columns\n            else "0"\n        )\n        provider_join = ""\n        provider_expr = "\'\'"\n        if "providers" in tables:\n            provider_join = (\n                "LEFT JOIN providers p "\n                "ON p.id = l.provider_id AND p.app_type = l.app_type"\n            )\n            provider_expr = "COALESCE(p.name, \'\')"\n\n        filters = ["l.created_at >= ?"]\n        params = [cutoff]\n        if data_sources:\n            filters.append(\n                "l.data_source IN (" + ",".join("?" for _ in data_sources) + ")"\n            )\n            params.extend(data_sources)\n        if app_types:\n            filters.append(\n                "l.app_type IN (" + ",".join("?" for _ in app_types) + ")"\n            )\n            params.extend(app_types)\n\n        modifier = f"{offset_minutes:+d} minutes"\n        query = f\'\'\'\n            SELECT date(l.created_at, \'unixepoch\', ?) AS day,\n                   l.app_type,\n                   l.provider_id,\n                   {provider_expr} AS provider_name,\n                   COALESCE(l.model, \'\') AS model,\n                   {semantics_expr} AS input_token_semantics,\n                   COUNT(*) AS request_count,\n                   COALESCE(SUM(l.input_tokens), 0) AS input_tokens,\n                   COALESCE(SUM(l.output_tokens), 0) AS output_tokens,\n                   COALESCE(SUM(l.cache_read_tokens), 0) AS cache_read_tokens,\n                   COALESCE(SUM(l.cache_creation_tokens), 0) AS cache_creation_tokens,\n                   COALESCE(SUM(l.latency_ms), 0) AS latency_ms,\n                   MAX(l.created_at) AS last_created_at\n            FROM proxy_request_logs l\n            {provider_join}\n            WHERE {\' AND \'.join(filters)}\n            GROUP BY day, l.app_type, l.provider_id, provider_name,\n                     l.model, input_token_semantics\n            ORDER BY day, l.app_type, provider_name, l.model\n            LIMIT ?\n        \'\'\'\n        query_params = [modifier] + params + [max_rows]\n        for row in connection.execute(query, query_params):\n            item = dict(row)\n            item["db_path"] = path\n            rows.append(item)\n            info["rows"] += 1\n    except Exception as exc:\n        errors.append({"path": path, "error": str(exc)})\n    finally:\n        try:\n            connection.close()\n        except Exception:\n            pass\n    files.append(info)\n\nprint(json.dumps({"rows": rows, "files": files, "errors": errors}, ensure_ascii=True))\n'
 
 class cc_ConfigError(RuntimeError):
@@ -1974,6 +1989,25 @@ def cc_load_config(args: argparse.Namespace) -> dict[str, Any]:
     config['pricing_concurrency'] = max(1, int(config.get('pricing_concurrency') or 6))
     config['pricing_offline'] = config.get('pricing_offline') is not False
     config['client_prefix'] = tm.sanitize_client_name(config.get('client_prefix')) or 'cc-switch'
+    config['client_id'] = tm.sanitize_client_name(config.get('client_id'))
+    provider_since_raw = config.get('provider_since') or {}
+    if not isinstance(provider_since_raw, dict):
+        raise cc_ConfigError('provider_since must be a JSON object')
+    provider_since: dict[str, str] = {}
+    for (provider, value) in provider_since_raw.items():
+        provider_name = str(provider or '').strip()
+        since_text = str(value or '').strip()
+        if not provider_name or not since_text:
+            continue
+        if re.fullmatch(r'\d{4}-\d{2}-\d{2}', since_text):
+            since_day = since_text
+        else:
+            instant = tm.parse_log_time(since_text, int(config['utc_offset_minutes']))
+            if instant is None:
+                raise cc_ConfigError(f'invalid provider_since timestamp for {provider_name}: {since_text}')
+            since_day = tm.local_date_key(instant, int(config['utc_offset_minutes']))
+        provider_since[provider_name.casefold()] = since_day
+    config['provider_since'] = provider_since
     config['unknown_provider_policy'] = str(config.get('unknown_provider_policy') or 'exclude').strip().lower()
     if config['unknown_provider_policy'] not in {'exclude', 'include'}:
         raise cc_ConfigError('unknown_provider_policy must be include or exclude')
@@ -2026,6 +2060,8 @@ def cc_row_total_tokens(row: dict[str, Any]) -> int:
     return prompt_total + output_tokens
 
 def cc_client_for_row(row: dict[str, Any], config: dict[str, Any]) -> str:
+    if config.get('client_id'):
+        return str(config['client_id'])
     app_type = tm.sanitize_client_name(row.get('app_type')) or 'unknown'
     provider = tm.sanitize_client_name(row.get('provider_name'))
     provider_id = tm.sanitize_client_name(str(row.get('provider_id') or '')[:8])
@@ -2124,7 +2160,8 @@ def cc_collect_remote(config: dict[str, Any]) -> dict[str, Any]:
 
 def cc_aggregate_rows(rows: Iterable[dict[str, Any]], config: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
     days: dict[str, dict[str, Any]] = {}
-    stats = {'rows': 0, 'included': 0, 'excluded': 0, 'unknown': 0, 'ignored': 0, 'excluded_tokens': 0, 'included_tokens': 0}
+    stats = {'rows': 0, 'included': 0, 'excluded': 0, 'unknown': 0, 'ignored': 0, 'legacy_skipped': 0, 'excluded_tokens': 0, 'included_tokens': 0, 'legacy_tokens': 0}
+    provider_since = config.get('provider_since') or {}
     for row in rows:
         if not isinstance(row, dict):
             stats['ignored'] += 1
@@ -2145,6 +2182,11 @@ def cc_aggregate_rows(rows: Iterable[dict[str, Any]], config: dict[str, Any]) ->
         day = str(row.get('day') or '').strip()
         if not day:
             stats['ignored'] += 1
+            continue
+        since_day = provider_since.get(provider_key.casefold())
+        if since_day and day < since_day:
+            stats['legacy_skipped'] += 1
+            stats['legacy_tokens'] += cc_row_total_tokens(row)
             continue
         period = days.setdefault(day, tm.empty_period())
         if cc_add_cc_record(period, row, config):
@@ -2216,7 +2258,7 @@ def cc_run_cycle(config: dict[str, Any], args: argparse.Namespace) -> int:
     if args.print_payload:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        print(f"[cc-switch-export] files={len(files)} remote_rows={stats['rows']} included={stats['included']} excluded={stats['excluded']} unknown={stats['unknown']} ignored={stats['ignored']} includedTokens={stats['included_tokens']} excludedTokens={stats['excluded_tokens']} clients={len(payload['trackedClients'])} allTimeTokens={totals['totalTokens']} allTimeCostUsd={totals['costUsd']:.6f}", flush=True)
+        print(f"[cc-switch-export] files={len(files)} remote_rows={stats['rows']} included={stats['included']} excluded={stats['excluded']} unknown={stats['unknown']} ignored={stats['ignored']} legacy_skipped={stats['legacy_skipped']} includedTokens={stats['included_tokens']} excludedTokens={stats['excluded_tokens']} legacyTokens={stats['legacy_tokens']} clients={len(payload['trackedClients'])} allTimeTokens={totals['totalTokens']} allTimeCostUsd={totals['costUsd']:.6f}", flush=True)
     if args.dry_run or args.print_payload:
         return 0
     secret = tm.read_secret(config)
@@ -2279,9 +2321,9 @@ dsh_SCRIPT_DIR = Path(__file__).resolve().parent
 dsh_REPO_ROOT = dsh_SCRIPT_DIR.parent
 dsh_DEFAULT_CONFIG_PATH = dsh_SCRIPT_DIR / 'deepseek_harness_token_monitor_exporter.json'
 dsh_DEFAULT_STATE_FILE = dsh_REPO_ROOT.parent / 'wb2api-panel-windows-amd64' / 'data' / 'deepseek-harness-token-monitor-state.json'
-dsh_DEFAULT_PRICING_BINARY = dsh_REPO_ROOT.parent / 'Token-Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
+dsh_DEFAULT_PRICING_BINARY = dsh_REPO_ROOT.parent / 'Token Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
 dsh_STATE_VERSION = 1
-dsh_DEFAULT_CONFIG: dict[str, Any] = {'ssh_host': '192.0.2.10', 'ssh_port': 22, 'ssh_user': 'your-user', 'ssh_password': '', 'ssh_password_env': 'DSH_SSH_PASSWORD', 'ssh_key_file': '', 'ssh_timeout_seconds': 10, 'remote_globs': ['/home/your-user/.dsh/storages/session_projcache/sessions/session-*.json'], 'max_files': 10000, 'exclude_provider_names': ['wb2api', 'wb2api-*'], 'unknown_provider_policy': 'exclude', 'session_reset_policy': 'ignore', 'client_id': 'dsh', 'client_labels': {'deepseek-harness': 'dsh', 'deepseekharness': 'dsh', 'dsh': 'dsh'}, 'hub_url': 'http://127.0.0.1:17321', 'state_file': str(dsh_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'local-deepseek-harness', 'hostname': 'localhost', 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'history_daily_max_days': 370, 'payload_max_bytes': 900000, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(dsh_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 8, 'pricing_concurrency': 6, 'pricing_offline': True}
+dsh_DEFAULT_CONFIG: dict[str, Any] = {'ssh_host': '192.0.2.10', 'ssh_port': 22, 'ssh_user': 'your-user', 'ssh_password': '', 'ssh_password_env': 'DSH_SSH_PASSWORD', 'ssh_key_file': '', 'ssh_timeout_seconds': 10, 'remote_globs': ['/home/your-user/.dsh/storages/session_projcache/sessions/session-*.json'], 'max_files': 10000, 'exclude_provider_names': ['wb2api', 'wb2api-*'], 'unknown_provider_policy': 'exclude', 'session_reset_policy': 'ignore', 'client_id': 'dsh', 'client_labels': {'deepseek-harness': 'dsh', 'deepseekharness': 'dsh', 'dsh': 'dsh'}, 'allow_empty_snapshot': False, 'hub_url': 'http://127.0.0.1:17321', 'state_file': str(dsh_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'local-deepseek-harness', 'hostname': 'localhost', 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'history_daily_max_days': 370, 'payload_max_bytes': 900000, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(dsh_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 8, 'pricing_concurrency': 6, 'pricing_offline': True}
 dsh_REMOTE_COLLECTOR = '\nimport glob\nimport hashlib\nimport json\nimport os\nimport sys\n\nselection = json.loads(sys.argv[1])\npaths = []\nfor pattern in selection.get("globs") or []:\n    paths.extend(sorted(glob.glob(pattern, recursive=True)))\npaths = sorted({path for path in paths if os.path.isfile(path)})\nmax_files = max(1, int(selection.get("max_files") or 10000))\npaths = paths[:max_files]\n\ndef value(rows, key):\n    item = rows.get(key)\n    if not isinstance(item, dict):\n        return None\n    return item.get("val")\n\ndef selection_value(value):\n    if not isinstance(value, dict):\n        return "", ""\n    provider = (\n        value.get("provider")\n        or value.get("providerId")\n        or value.get("provider_id")\n        or value.get("providerName")\n        or ""\n    )\n    model = (\n        value.get("model")\n        or value.get("modelId")\n        or value.get("model_id")\n        or value.get("modelName")\n        or ""\n    )\n    return str(provider), str(model)\n\nrecords = []\nfiles = []\nerrors = []\nfor path in paths:\n    info = {"path": path, "bytes": 0, "session_id": "", "fingerprint": ""}\n    try:\n        raw = open(path, "rb").read()\n        info["bytes"] = len(raw)\n        info["fingerprint"] = hashlib.sha256(raw).hexdigest()\n        obj = json.loads(raw.decode("utf-8-sig"))\n        record = obj.get("record") if isinstance(obj, dict) else None\n        if not isinstance(record, dict):\n            raise RuntimeError("record is missing")\n        identity = record.get("identity") or {}\n        rows = record.get("rows") or {}\n        token_usage = value(rows, "tokenUsage") or {}\n        totals = token_usage.get("totals") if isinstance(token_usage, dict) else {}\n        totals = totals if isinstance(totals, dict) else {}\n        stats = value(rows, "sessionStats") or {}\n        stats = stats if isinstance(stats, dict) else {}\n        metadata = value(rows, "sessionListMetadata") or {}\n        metadata = metadata if isinstance(metadata, dict) else {}\n        time_context = value(rows, "timeContext") or {}\n        time_context = time_context if isinstance(time_context, dict) else {}\n        model_selection = value(rows, "modelSelection") or {}\n        model_selection = model_selection if isinstance(model_selection, dict) else {}\n        provider, model = selection_value(model_selection.get("lastUsed"))\n        if not provider and not model:\n            provider, model = selection_value(model_selection.get("pending"))\n        fallback_id = os.path.basename(path)\n        if fallback_id.endswith(".json"):\n            fallback_id = fallback_id[:-5]\n        if fallback_id.startswith("session-"):\n            fallback_id = fallback_id[8:]\n        session_id = str(\n            identity.get("sessionId")\n            or identity.get("session_id")\n            or fallback_id\n        )\n        info["session_id"] = session_id\n        records.append({\n            "id": session_id,\n            "path": path,\n            "fingerprint": info["fingerprint"],\n            "mtime_ms": int(os.path.getmtime(path) * 1000),\n            "created_at_ms": int(identity.get("createdAt") or 0),\n            "last_prompt_at": (\n                metadata.get("lastPromptAt")\n                or time_context.get("lastMessageTime")\n                or None\n            ),\n            "provider": provider,\n            "model": model,\n            "totals": {\n                "uncached_input": int(totals.get("uncachedInputTokens") or 0),\n                "output": int(totals.get("outputTokens") or 0),\n                "cache_read": int(totals.get("cacheReadTokens") or 0),\n                "cache_write": int(totals.get("cacheWriteTokens") or 0),\n            },\n            "turns": int(stats.get("turns") or 0),\n            "steps": int(stats.get("steps") or 0),\n            "llm_ms": int(stats.get("llmMs") or 0),\n            "decode_ms": int(stats.get("decodeMs") or 0),\n        })\n    except Exception as exc:\n        errors.append({"path": path, "error": str(exc)})\n    files.append(info)\n\nprint(json.dumps({"records": records, "files": files, "errors": errors}, ensure_ascii=True))\n'
 
 dsh_DEFAULT_CONFIG['remote_globs'] = [
@@ -2470,6 +2512,7 @@ def parse_transcript(path, text):
         seen.add(key)
         events.append({
             "id": key,
+            "session_id": session_id,
             "timestamp": timestamp,
             "provider": provider,
             "model": model,
@@ -2655,6 +2698,7 @@ def dsh_load_config(args: argparse.Namespace) -> dict[str, Any]:
     config['pricing_max_lookups_per_run'] = max(0, int(config.get('pricing_max_lookups_per_run') or 0))
     config['pricing_concurrency'] = max(1, int(config.get('pricing_concurrency') or 6))
     config['pricing_offline'] = config.get('pricing_offline') is not False
+    config['allow_empty_snapshot'] = bool(config.get('allow_empty_snapshot'))
     config['unknown_provider_policy'] = str(config.get('unknown_provider_policy') or 'exclude').strip().lower()
     if config['unknown_provider_policy'] not in {'exclude', 'include'}:
         raise dsh_ConfigError('unknown_provider_policy must be include or exclude')
@@ -2694,6 +2738,12 @@ def dsh_normalize_model(value: Any) -> str:
         if stripped:
             model = stripped
     return model or 'unknown'
+
+def dsh_normalize_session_id(value: Any) -> str:
+    session_id = str(value or '').strip()
+    if session_id.startswith('session-'):
+        session_id = session_id[8:]
+    return session_id
 
 def dsh_parse_time_value(value: Any, offset_minutes: int) -> dt.datetime | None:
     if isinstance(value, (int, float)):
@@ -2757,7 +2807,7 @@ def dsh_add_dsh_delta(period: dict[str, Any], delta: dict[str, int], record: dic
     return True
 
 def dsh_empty_state() -> dict[str, Any]:
-    return {'version': dsh_STATE_VERSION, 'sessions': {}, 'seen_events': {}, 'days': {}, 'pricing': {}, 'updatedAt': ''}
+    return {'version': dsh_STATE_VERSION, 'sessions': {}, 'seen_events': {}, 'event_sessions': {}, 'days': {}, 'pricing': {}, 'updatedAt': ''}
 
 def dsh_load_state(path: Path) -> dict[str, Any]:
     if not path.exists():
@@ -2772,6 +2822,8 @@ def dsh_load_state(path: Path) -> dict[str, Any]:
         state['sessions'] = {}
     if not isinstance(state.get('seen_events'), dict):
         state['seen_events'] = {}
+    if not isinstance(state.get('event_sessions'), dict):
+        state['event_sessions'] = {}
     if not isinstance(state.get('days'), dict):
         state['days'] = {}
     if not isinstance(state.get('pricing'), dict):
@@ -2814,9 +2866,10 @@ def dsh_collect_remote(config: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 def dsh_ingest_records(state: dict[str, Any], records: Iterable[dict[str, Any]], config: dict[str, Any], now: dt.datetime) -> dict[str, int]:
-    stats = {'records': 0, 'new': 0, 'unchanged': 0, 'ignored': 0, 'excluded': 0, 'unknown': 0, 'resets': 0, 'provider_changes': 0, 'tokens': 0}
+    stats = {'records': 0, 'new': 0, 'unchanged': 0, 'ignored': 0, 'event_covered': 0, 'excluded': 0, 'unknown': 0, 'resets': 0, 'provider_changes': 0, 'tokens': 0}
     sessions = state['sessions']
     days = state['days']
+    event_sessions = state.setdefault('event_sessions', {})
     offset = int(config['utc_offset_minutes'])
     for record in records:
         if not isinstance(record, dict):
@@ -2826,6 +2879,9 @@ def dsh_ingest_records(state: dict[str, Any], records: Iterable[dict[str, Any]],
         session_id = str(record.get('id') or '').strip()
         if not session_id:
             stats['ignored'] += 1
+            continue
+        if dsh_normalize_session_id(session_id) in event_sessions:
+            stats['event_covered'] += 1
             continue
         current_totals = dsh_normalized_totals(record.get('totals'))
         current_provider = str(record.get('provider') or '').strip()
@@ -2875,8 +2931,9 @@ def dsh_ingest_records(state: dict[str, Any], records: Iterable[dict[str, Any]],
 
 
 def dsh_ingest_events(state: dict[str, Any], events: Iterable[dict[str, Any]], config: dict[str, Any], now: dt.datetime) -> dict[str, int]:
-    stats = {'records': 0, 'new': 0, 'unchanged': 0, 'ignored': 0, 'excluded': 0, 'unknown': 0, 'resets': 0, 'provider_changes': 0, 'tokens': 0}
+    stats = {'records': 0, 'new': 0, 'unchanged': 0, 'ignored': 0, 'event_covered': 0, 'excluded': 0, 'unknown': 0, 'resets': 0, 'provider_changes': 0, 'tokens': 0}
     seen = state.setdefault('seen_events', {})
+    event_sessions = state.setdefault('event_sessions', {})
     days = state['days']
     offset = int(config['utc_offset_minutes'])
     for event in events:
@@ -2885,12 +2942,21 @@ def dsh_ingest_events(state: dict[str, Any], events: Iterable[dict[str, Any]], c
             continue
         stats['records'] += 1
         event_id = str(event.get('id') or '').strip()
-        if not event_id or event_id in seen:
+        if not event_id:
             stats['ignored'] += 1
             continue
+        session_id = dsh_normalize_session_id(
+            event.get('session_id')
+            or (event_id.split('|', 1)[0] if '|' in event_id else '')
+        )
         provider = str(event.get('provider') or '').strip()
         provider_excluded = dsh_provider_matches(provider, config['exclude_provider_names'])
         provider_unknown = not provider
+        if event_id in seen:
+            if session_id and not provider_excluded and not (provider_unknown and config['unknown_provider_policy'] == 'exclude'):
+                event_sessions[session_id] = str(seen.get(event_id) or tm.iso_z(now))
+            stats['ignored'] += 1
+            continue
         if provider_excluded:
             stats['excluded'] += 1
             seen[event_id] = tm.iso_z(now)
@@ -2914,9 +2980,26 @@ def dsh_ingest_events(state: dict[str, Any], events: Iterable[dict[str, Any]], c
             stats['new'] += 1
             stats['tokens'] += dsh_total_tokens(tokens)
             seen[event_id] = tm.iso_z(now)
+            if session_id:
+                event_sessions[session_id] = tm.iso_z(now)
         else:
             stats['ignored'] += 1
     return stats
+
+
+def dsh_ingest_bundle(
+    state: dict[str, Any],
+    records: Iterable[dict[str, Any]],
+    events: Iterable[dict[str, Any]],
+    config: dict[str, Any],
+    now: dt.datetime,
+) -> tuple[dict[str, int], dict[str, int]]:
+    event_stats = dsh_ingest_events(state, events, config, now)
+    record_stats = dsh_ingest_records(state, records, config, now)
+    combined = dict(record_stats)
+    for key, value in event_stats.items():
+        combined[key] = combined.get(key, 0) + int(value)
+    return combined, event_stats
 
 
 def dsh_collect_model_totals(state: dict[str, Any]) -> dict[str, int]:
@@ -2962,11 +3045,12 @@ def dsh_run_cycle(config: dict[str, Any], args: argparse.Namespace) -> int:
     if errors:
         for item in errors:
             print(f"[deepseek-harness-export] remote error {item.get('path')}: {item.get('error')}", file=sys.stderr)
+    records = remote.get('records') or []
+    events = remote.get('events') or []
+    if not records and not events and not state['days'] and (not config['allow_empty_snapshot']):
+        raise dsh_ConfigError('remote collector returned no records or events while local state is empty; set allow_empty_snapshot=true after confirming the source is really empty')
     now = dt.datetime.now(dt.timezone.utc)
-    stats = dsh_ingest_records(state, remote.get('records') or [], config, now)
-    event_stats = dsh_ingest_events(state, remote.get('events') or [], config, now)
-    for key in stats:
-        stats[key] += event_stats.get(key, 0)
+    stats, event_stats = dsh_ingest_bundle(state, records, events, config, now)
     model_totals = dsh_collect_model_totals(state)
     models_by_volume = [model for (model, _) in sorted(model_totals.items(), key=lambda item: (-item[1], item[0]))]
     provider = tm.PricingProvider(config, state.setdefault('pricing', {}), now, log_prefix='[deepseek-harness-export]')
@@ -2979,7 +3063,7 @@ def dsh_run_cycle(config: dict[str, Any], args: argparse.Namespace) -> int:
     if args.print_payload:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        print(f"[deepseek-harness-export] files={len(files)} records={stats['records']} events={event_stats['records']} new={stats['new']} unchanged={stats['unchanged']} excluded={stats['excluded']} unknown={stats['unknown']} resets={stats['resets']} provider_changes={stats['provider_changes']} newTokens={stats['tokens']} clients={len(payload['trackedClients'])} allTimeTokens={totals['totalTokens']} allTimeCostUsd={totals['costUsd']:.6f}", flush=True)
+        print(f"[deepseek-harness-export] files={len(files)} records={stats['records']} events={event_stats['records']} new={stats['new']} unchanged={stats['unchanged']} event_covered={stats.get('event_covered', 0)} excluded={stats['excluded']} unknown={stats['unknown']} resets={stats['resets']} provider_changes={stats['provider_changes']} newTokens={stats['tokens']} clients={len(payload['trackedClients'])} allTimeTokens={totals['totalTokens']} allTimeCostUsd={totals['costUsd']:.6f}", flush=True)
     if args.dry_run or args.print_payload:
         return 0
     secret = tm.read_secret(config)
@@ -3014,6 +3098,882 @@ def dsh_main(argv: list[str] | None=None) -> int:
                 return 3
             except (dsh_ConfigError, tm.PushPayloadError, tm.PushRetryError, OSError) as exc:
                 print(f'[deepseek-harness-export] error: {exc}', file=sys.stderr)
+                if args.once:
+                    return 1
+            if args.once:
+                return 0
+            time.sleep(int(config['interval_seconds']))
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        if lock_handle is not None:
+            lock_handle.close()
+
+# ===== ghoul_token_monitor_exporter.py =====
+ghoul_SCRIPT_DIR = Path(__file__).resolve().parent
+ghoul_REPO_ROOT = ghoul_SCRIPT_DIR.parent
+ghoul_DEFAULT_CONFIG_PATH = ghoul_SCRIPT_DIR / 'ghoul_token_monitor_exporter.json'
+ghoul_DEFAULT_STATE_FILE = ghoul_REPO_ROOT.parent / 'wb2api-panel-windows-amd64' / 'data' / 'ghoul-token-monitor-state.json'
+ghoul_DEFAULT_PRICING_BINARY = ghoul_REPO_ROOT.parent / 'Token Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
+ghoul_STATE_VERSION = 1
+ghoul_DEFAULT_CONFIG: dict[str, Any] = {
+    'ssh_host': '192.0.2.10',
+    'ssh_port': 22,
+    'ssh_user': 'your-user',
+    'ssh_password': '',
+    'ssh_password_env': 'GHOUL_SSH_PASSWORD',
+    'ssh_key_file': '',
+    'ssh_timeout_seconds': 10,
+    'remote_dir': '/home/kali/Desktop/Ghoul',
+    'databases': [
+        {
+            'name': 'bench',
+            'container': 'ghoul-bench-postgres-1',
+            'user': 'bench',
+            'database': 'ghoul_bench',
+            'client_id': 'ghoul-test',
+            'since': '',
+            'max_rows': 50000,
+            'enabled': True,
+            'optional': True,
+        },
+        {
+            'name': 'production',
+            'container': 'ghoul-db-postgres-1',
+            'user': 'ghoul',
+            'database': 'ghoul',
+            'client_id': 'ghoul',
+            'since': '2026-12-09T16:00:00Z',
+            'max_rows': 50000,
+            'enabled': True,
+            'optional': False,
+        },
+    ],
+    'max_rows': 50000,
+    'hub_url': 'http://127.0.0.1:17321',
+    'state_file': str(ghoul_DEFAULT_STATE_FILE),
+    'secret_file': '%APPDATA%\\Token Monitor\\credentials.json',
+    'device_id': 'kali-ghoul',
+    'hostname': 'kali',
+    'gateway_enabled': True,
+    'gateway_log_glob': str(ghoul_REPO_ROOT / 'data' / 'request-logs' / 'requests-*.jsonl'),
+    'gateway_client_ips': ['10.28.0.131'],
+    'gateway_user_agents': ['Go-http-client/1.1'],
+    'gateway_models': ['cn:hy4flash-free'],
+    'gateway_client_id': 'ghoul-test',
+    'client_labels': {
+        'ghoul': 'Ghoul',
+        'ghoul-test': 'Ghoul Test',
+    },
+    'interval_seconds': 60,
+    'utc_offset_minutes': 480,
+    'time_zone_name': 'Asia/Shanghai',
+    'history_daily_max_days': 370,
+    'payload_max_bytes': 900000,
+    'http_timeout_seconds': 15,
+    'retry_attempts': 5,
+    'pricing_binary': str(ghoul_DEFAULT_PRICING_BINARY),
+    'pricing_cache_ttl_seconds': 86400,
+    'pricing_failure_cache_ttl_seconds': 300,
+    'pricing_timeout_seconds': 12,
+    'pricing_min_model_tokens': 0,
+    'pricing_max_lookups_per_run': 8,
+    'pricing_concurrency': 6,
+    'pricing_offline': True,
+}
+
+
+class ghoul_ConfigError(RuntimeError):
+    pass
+
+
+def ghoul_parse_args(argv: list[str] | None=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description='Collect Ghoul llm_usage rows over SSH and push to Token Monitor.')
+    parser.add_argument('--config', type=Path)
+    parser.add_argument('--state-file', type=Path)
+    parser.add_argument('--ssh-host')
+    parser.add_argument('--ssh-port', type=int)
+    parser.add_argument('--ssh-user')
+    parser.add_argument('--ssh-password')
+    parser.add_argument('--ssh-timeout', type=int)
+    parser.add_argument('--ssh-key-file', type=Path)
+    parser.add_argument('--hub-url')
+    parser.add_argument('--secret-file', type=Path)
+    parser.add_argument('--device-id')
+    parser.add_argument('--interval', type=int)
+    parser.add_argument('--once', action='store_true')
+    parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--print-payload', action='store_true')
+    parser.add_argument('--rebuild', action='store_true')
+    parser.add_argument('--reset-state', action='store_true')
+    parser.add_argument('--no-pricing', action='store_true')
+    parser.add_argument('--verbose', action='store_true')
+    return parser.parse_args(argv)
+
+
+def ghoul_resolve_path(value: Any, base: Path) -> Path:
+    expanded = os.path.expandvars(os.path.expanduser(str(value or '')))
+    path = Path(expanded)
+    return path if path.is_absolute() else (base / path).resolve()
+
+
+def ghoul_resolve_optional_path(value: Any, base: Path) -> Path | None:
+    if value in (None, ''):
+        return None
+    return ghoul_resolve_path(value, base)
+
+
+def ghoul_normalize_database(
+    value: Any,
+    index: int,
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ghoul_ConfigError(f'databases[{index}] must be a JSON object')
+    name = str(value.get('name') or f'db{index + 1}').strip().lower()
+    container = str(value.get('container') or '').strip()
+    user = str(value.get('user') or '').strip()
+    database = str(value.get('database') or '').strip()
+    if not name or not container or not user or not database:
+        raise ghoul_ConfigError(f'databases[{index}] requires name, container, user and database')
+    since = str(value.get('since') or '').strip()
+    if since:
+        instant = tm.parse_log_time(since, int(config['utc_offset_minutes']))
+        if instant is None:
+            raise ghoul_ConfigError(f'databases[{index}].since is not a valid timestamp: {since}')
+        since = instant.strftime('%Y-%m-%dT%H:%M:%SZ')
+    return {
+        'name': name,
+        'container': container,
+        'user': user,
+        'database': database,
+        'client_id': tm.sanitize_client_name(value.get('client_id') or config.get('client_id') or 'ghoul') or 'ghoul',
+        'since': since,
+        'max_rows': max(1, int(value.get('max_rows') or config.get('max_rows') or 50000)),
+        'enabled': value.get('enabled') is not False,
+        'optional': value.get('optional') is True,
+    }
+
+
+def ghoul_load_config(args: argparse.Namespace) -> dict[str, Any]:
+    config_path = args.config
+    if config_path is None and ghoul_DEFAULT_CONFIG_PATH.exists():
+        config_path = ghoul_DEFAULT_CONFIG_PATH
+    if config_path is not None:
+        config_path = config_path.expanduser().resolve()
+        if not config_path.exists():
+            raise ghoul_ConfigError(f'config file does not exist: {config_path}')
+        try:
+            raw = json.loads(config_path.read_text(encoding='utf-8-sig'))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ghoul_ConfigError(f'read config {config_path}: {exc}') from exc
+        if not isinstance(raw, dict):
+            raise ghoul_ConfigError('config root must be a JSON object')
+        base_dir = config_path.parent
+        config = ua_deep_merge(ghoul_DEFAULT_CONFIG, raw)
+    else:
+        base_dir = ghoul_SCRIPT_DIR
+        config = copy.deepcopy(ghoul_DEFAULT_CONFIG)
+    cli_base = Path.cwd()
+    if args.state_file:
+        config['state_file'] = str(ghoul_resolve_path(args.state_file, cli_base))
+    if args.ssh_host:
+        config['ssh_host'] = args.ssh_host
+    if args.ssh_port is not None:
+        config['ssh_port'] = args.ssh_port
+    if args.ssh_user:
+        config['ssh_user'] = args.ssh_user
+    if args.ssh_password is not None:
+        config['ssh_password'] = args.ssh_password
+    if args.ssh_timeout is not None:
+        config['ssh_timeout_seconds'] = args.ssh_timeout
+    if args.ssh_key_file:
+        config['ssh_key_file'] = str(ghoul_resolve_path(args.ssh_key_file, cli_base))
+    if args.hub_url:
+        config['hub_url'] = args.hub_url
+    if args.secret_file:
+        config['secret_file'] = str(ghoul_resolve_path(args.secret_file, cli_base))
+    if args.device_id:
+        config['device_id'] = args.device_id
+    if args.interval is not None:
+        config['interval_seconds'] = args.interval
+    if args.no_pricing:
+        config['pricing_binary'] = ''
+    config['state_file'] = str(ghoul_resolve_path(config['state_file'], base_dir))
+    config['secret_file'] = ghoul_resolve_optional_path(config.get('secret_file'), base_dir)
+    config['ssh_key_file'] = ghoul_resolve_optional_path(config.get('ssh_key_file'), base_dir)
+    config['pricing_binary'] = ghoul_resolve_optional_path(config.get('pricing_binary'), base_dir)
+    gateway_log_glob = str(config.get('gateway_log_glob') or '').strip()
+    config['gateway_log_glob'] = (
+        str(ghoul_resolve_path(gateway_log_glob, base_dir))
+        if gateway_log_glob
+        else ''
+    )
+    config['gateway_enabled'] = config.get('gateway_enabled') is not False
+    for key in ('gateway_client_ips', 'gateway_user_agents', 'gateway_models'):
+        if not isinstance(config.get(key), list):
+            raise ghoul_ConfigError(f'{key} must be a JSON array')
+        config[key] = [str(value).strip() for value in config[key] if str(value).strip()]
+    config['gateway_client_id'] = (
+        tm.sanitize_client_name(config.get('gateway_client_id'))
+        or 'ghoul-test'
+    )
+    config['hub_url'] = str(config.get('hub_url') or ghoul_DEFAULT_CONFIG['hub_url']).rstrip('/')
+    config['device_id'] = tm.sanitize_client_name(config.get('device_id')) or 'kali-ghoul'
+    if not isinstance(config.get('client_labels'), dict):
+        raise ghoul_ConfigError('client_labels must be a JSON object')
+    config['client_labels'] = {
+        str(key).strip(): str(value).strip()
+        for (key, value) in config['client_labels'].items()
+        if str(key).strip() and str(value).strip()
+    }
+    config['ssh_host'] = str(config.get('ssh_host') or '').strip()
+    config['ssh_user'] = str(config.get('ssh_user') or '').strip()
+    config['remote_dir'] = str(config.get('remote_dir') or '').strip()
+    config['ssh_port'] = max(1, int(config.get('ssh_port') or 22))
+    config['ssh_timeout_seconds'] = max(1, int(config.get('ssh_timeout_seconds') or 10))
+    config['interval_seconds'] = max(1, int(config.get('interval_seconds') or 60))
+    config['utc_offset_minutes'] = int(config.get('utc_offset_minutes') or 0)
+    config['time_zone_name'] = str(config.get('time_zone_name') or 'UTC+08:00')
+    config['history_daily_max_days'] = max(1, int(config.get('history_daily_max_days') or 370))
+    config['payload_max_bytes'] = max(1024, int(config.get('payload_max_bytes') or 900000))
+    config['http_timeout_seconds'] = max(1, int(config.get('http_timeout_seconds') or 15))
+    config['retry_attempts'] = max(1, int(config.get('retry_attempts') or 5))
+    config['pricing_cache_ttl_seconds'] = max(0, int(config.get('pricing_cache_ttl_seconds') or 0))
+    config['pricing_failure_cache_ttl_seconds'] = max(0, int(config.get('pricing_failure_cache_ttl_seconds') or 0))
+    config['pricing_timeout_seconds'] = max(1, int(config.get('pricing_timeout_seconds') or 12))
+    config['pricing_min_model_tokens'] = max(0, int(config.get('pricing_min_model_tokens') or 0))
+    config['pricing_max_lookups_per_run'] = max(0, int(config.get('pricing_max_lookups_per_run') or 0))
+    config['pricing_concurrency'] = max(1, int(config.get('pricing_concurrency') or 6))
+    config['pricing_offline'] = config.get('pricing_offline') is not False
+    if not config['ssh_host']:
+        raise ghoul_ConfigError('ssh_host is required')
+    if not config['ssh_user']:
+        raise ghoul_ConfigError('ssh_user is required')
+    if not config['remote_dir']:
+        raise ghoul_ConfigError('remote_dir is required')
+    if not isinstance(config.get('databases'), list) or not config['databases']:
+        raise ghoul_ConfigError('databases must be a non-empty JSON array')
+    config['databases'] = [
+        ghoul_normalize_database(value, index, config)
+        for (index, value) in enumerate(config['databases'])
+    ]
+    if not any(item['enabled'] for item in config['databases']):
+        raise ghoul_ConfigError('at least one Ghoul database must be enabled')
+    return config
+
+
+def ghoul_sql_literal(value: Any) -> str:
+    return "'" + str(value or '').replace("'", "''") + "'"
+
+
+def ghoul_query_sql(database: dict[str, Any], last_id: int) -> str:
+    filters = [f'u.id > {int(last_id)}']
+    since = str(database.get('since') or '').strip()
+    if since:
+        filters.append(f'u.ts >= {ghoul_sql_literal(since)}::timestamptz')
+    limit = max(1, int(database.get('max_rows') or 50000))
+    return f"""
+SELECT json_build_object(
+  'id', u.id,
+  'ts', to_char(u.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+  'task_id', COALESCE(u.task_id, ''),
+  'exploration_id', COALESCE(u.exploration_id, 0),
+  'worker', COALESCE(u.worker, ''),
+  'model', COALESCE(u.model, ''),
+  'profile_name', COALESCE(u.profile_name, ''),
+  'latency_ms', COALESCE(u.latency_ms, 0),
+  'input_tokens', COALESCE(u.input_tokens, 0),
+  'output_tokens', COALESCE(u.output_tokens, 0),
+  'cache_read', COALESCE(u.cache_read, 0),
+  'cache_write', COALESCE(u.cache_write, 0),
+  'status', COALESCE(u.status, '')
+)::text
+FROM llm_usage u
+WHERE {' AND '.join(filters)}
+ORDER BY u.id
+LIMIT {limit};
+"""
+
+
+def ghoul_collect_database(
+    config: dict[str, Any],
+    database: dict[str, Any],
+    last_id: int,
+) -> list[dict[str, Any]]:
+    sql = ghoul_query_sql(database, last_id)
+    command = (
+        f"cd {shlex.quote(str(config['remote_dir']))} && "
+        f"docker exec {shlex.quote(str(database['container']))} "
+        f"psql -U {shlex.quote(str(database['user']))} "
+        f"-d {shlex.quote(str(database['database']))} "
+        f"-At -c {shlex.quote(sql.strip())}"
+    )
+    try:
+        (output, error) = sshmod.run_ssh(
+            config,
+            command,
+            timeout=90,
+            default_env='GHOUL_SSH_PASSWORD',
+        )
+    except sshmod.SSHConfigError as exc:
+        raise ghoul_ConfigError(str(exc)) from exc
+    if error.strip() and not database.get('optional'):
+        print(
+            f"[ghoul-export] {database['name']} remote stderr: {error.strip()[:1000]}",
+            file=sys.stderr,
+        )
+    rows: list[dict[str, Any]] = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ghoul_ConfigError(
+                f"invalid {database['name']} JSON row: {exc}: {line[:200]}"
+            ) from exc
+        if isinstance(parsed, dict):
+            rows.append(parsed)
+    if error.strip() and not rows:
+        if database.get('optional') and 'No such container' in error:
+            raise ghoul_ConfigError(
+                f"container {database['container']} not found"
+            )
+        raise ghoul_ConfigError(
+            f"{database['name']} query failed: {error.strip()[:500]}"
+        )
+    return rows
+
+
+def ghoul_normalize_model(value: Any) -> str:
+    return str(value or '').strip().lower() or 'unknown'
+
+
+def ghoul_add_record(
+    period: dict[str, Any],
+    row: dict[str, Any],
+    client: str,
+) -> bool:
+    input_tokens = max(0, int(row.get('input_tokens') or 0))
+    output_tokens = max(0, int(row.get('output_tokens') or 0))
+    # Ghoul stores total prompt tokens in input_tokens; cache fields are subsets.
+    cache_read = min(input_tokens, max(0, int(row.get('cache_read') or 0)))
+    cache_write = min(
+        input_tokens - cache_read,
+        max(0, int(row.get('cache_write') or 0)),
+    )
+    total = input_tokens + output_tokens
+    if total <= 0:
+        return False
+    model = ghoul_normalize_model(row.get('model'))
+    duration_ms = max(0, int(row.get('latency_ms') or 0))
+    period['totalTokens'] += total
+    period['cacheReadTokens'] += cache_read
+    period['cacheWriteTokens'] += cache_write
+    period['outputTokens'] += output_tokens
+    period['timedTokens'] += total
+    period['timedOutputTokens'] += output_tokens
+    period['timedDurationMs'] += duration_ms
+    period['messageCount'] += 1
+    tm.add_number_map(period['clients'], {client: total})
+    tm.add_number_map(period['clientMessages'], {client: 1})
+    tm.add_number_map(period['clientCacheReads'], {client: cache_read})
+    tm.add_number_map(period['clientCacheWrites'], {client: cache_write})
+    tm.add_number_map(period['clientOutputs'], {client: output_tokens})
+    tm.add_number_map(period['models'], {model: total})
+    tm.add_number_map(period['modelCacheReads'], {model: cache_read})
+    tm.add_number_map(period['modelCacheWrites'], {model: cache_write})
+    tm.add_number_map(period['modelOutputs'], {model: output_tokens})
+    tm.add_number_map(period['clientModels'].setdefault(client, {}), {model: total})
+    return True
+
+
+def ghoul_empty_state() -> dict[str, Any]:
+    return {
+        'version': ghoul_STATE_VERSION,
+        'databases': {},
+        'days': {},
+        'pricing': {},
+        'updatedAt': '',
+    }
+
+
+def ghoul_load_state(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return ghoul_empty_state()
+    try:
+        state = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ghoul_ConfigError(f'read state {path}: {exc}') from exc
+    if not isinstance(state, dict) or state.get('version') != ghoul_STATE_VERSION:
+        raise ghoul_ConfigError(f'unsupported state version in {path}')
+    if not isinstance(state.get('databases'), dict):
+        state['databases'] = {}
+    if not isinstance(state.get('days'), dict):
+        state['days'] = {}
+    if not isinstance(state.get('pricing'), dict):
+        state['pricing'] = {}
+    return state
+
+
+def ghoul_save_state(path: Path, state: dict[str, Any], now: dt.datetime) -> None:
+    state['version'] = ghoul_STATE_VERSION
+    state['updatedAt'] = tm.iso_z(now)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    (fd, temp_name) = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
+            json.dump(state, handle, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    finally:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+
+
+def ghoul_ingest_rows(
+    state: dict[str, Any],
+    rows: Iterable[dict[str, Any]],
+    database: dict[str, Any],
+    config: dict[str, Any],
+) -> dict[str, int]:
+    stats = {'rows': 0, 'new': 0, 'ignored': 0, 'bad_time': 0, 'max_id': 0}
+    db_state = state['databases'].setdefault(
+        str(database['name']),
+        {'last_id': 0},
+    )
+    last_id = int(db_state.get('last_id') or 0)
+    stats['max_id'] = last_id
+    days = state['days']
+    client = str(database['client_id'])
+    offset = int(config['utc_offset_minutes'])
+    for row in rows:
+        if not isinstance(row, dict):
+            stats['ignored'] += 1
+            continue
+        stats['rows'] += 1
+        try:
+            row_id = int(row.get('id') or 0)
+        except (TypeError, ValueError):
+            stats['ignored'] += 1
+            continue
+        if row_id <= last_id:
+            stats['ignored'] += 1
+            continue
+        stats['max_id'] = max(stats['max_id'], row_id)
+        instant = tm.parse_log_time(row.get('ts'), offset)
+        if instant is None:
+            stats['bad_time'] += 1
+            continue
+        day = tm.local_date_key(instant, offset)
+        period = days.setdefault(day, tm.empty_period())
+        if not ghoul_add_record(period, row, client):
+            stats['ignored'] += 1
+            continue
+        stats['new'] += 1
+    db_state['last_id'] = max(last_id, int(stats['max_id']))
+    return stats
+
+
+def ghoul_collect_model_totals(state: dict[str, Any]) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for period in state['days'].values():
+        for (model, tokens) in period.get('models', {}).items():
+            totals[str(model)] = totals.get(str(model), 0) + int(tokens)
+    return totals
+
+
+def ghoul_gateway_days(
+    config: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    stats = {
+        'files': 0,
+        'rows': 0,
+        'matched': 0,
+        'accepted': 0,
+        'duplicates': 0,
+        'ignored': 0,
+    }
+    pattern = str(config.get('gateway_log_glob') or '').strip()
+    if not config.get('gateway_enabled', True) or not pattern:
+        return ({}, stats)
+    client_ips = {str(value) for value in config.get('gateway_client_ips') or []}
+    user_agents = {str(value) for value in config.get('gateway_user_agents') or []}
+    models = {
+        str(value).strip().lower()
+        for value in config.get('gateway_models') or []
+    }
+    client = str(config.get('gateway_client_id') or 'ghoul-test')
+    offset = int(config['utc_offset_minutes'])
+    days: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+    for path_text in sorted(glob.glob(pattern)):
+        path = Path(path_text)
+        if not path.is_file():
+            continue
+        stats['files'] += 1
+        try:
+            handle = path.open('r', encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        with handle:
+            for line_no, line in enumerate(handle, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                stats['rows'] += 1
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    stats['ignored'] += 1
+                    continue
+                if not isinstance(row, dict):
+                    stats['ignored'] += 1
+                    continue
+                client_ip = str(row.get('client_ip') or '')
+                user_agent = str(row.get('user_agent') or '')
+                model = str(row.get('model') or '').strip()
+                if (
+                    client_ip not in client_ips
+                    or user_agent not in user_agents
+                    or model.lower() not in models
+                ):
+                    continue
+                stats['matched'] += 1
+                request_id = str(row.get('request_id') or f'{path.name}:{line_no}')
+                if request_id in seen:
+                    stats['duplicates'] += 1
+                    continue
+                seen.add(request_id)
+                total = max(0, int(row.get('total_tokens') or 0))
+                if total <= 0:
+                    stats['ignored'] += 1
+                    continue
+                instant = tm.parse_log_time(row.get('time'), offset)
+                if instant is None:
+                    stats['ignored'] += 1
+                    continue
+                completion = min(total, max(0, int(row.get('completion_tokens') or 0)))
+                prompt = max(0, total - completion)
+                cache_read = min(
+                    prompt,
+                    max(0, int(row.get('cache_hit_tokens') or 0)),
+                )
+                normalized = {
+                    'input_tokens': prompt,
+                    'output_tokens': completion,
+                    'cache_read': cache_read,
+                    'cache_write': 0,
+                    'model': model.lower(),
+                    'latency_ms': max(0, int(row.get('duration_ms') or 0)),
+                }
+                day = tm.local_date_key(instant, offset)
+                period = days.setdefault(day, tm.empty_period())
+                if ghoul_add_record(period, normalized, client):
+                    stats['accepted'] += 1
+                else:
+                    stats['ignored'] += 1
+    return (days, stats)
+
+
+def ghoul_reconcile_gateway_days(
+    state: dict[str, Any],
+    gateway_days: dict[str, dict[str, Any]],
+    client: str,
+) -> dict[str, int]:
+    stats = {
+        'days': 0,
+        'added_days': 0,
+        'replaced_days': 0,
+        'added_tokens': 0,
+        'gateway_tokens': 0,
+    }
+    for (day, incoming) in sorted(gateway_days.items()):
+        incoming_total = int((incoming.get('clients') or {}).get(client, 0))
+        if incoming_total <= 0:
+            continue
+        stats['days'] += 1
+        stats['gateway_tokens'] += incoming_total
+        current = state['days'].get(day)
+        if not isinstance(current, dict):
+            state['days'][day] = copy.deepcopy(incoming)
+            stats['added_days'] += 1
+            stats['added_tokens'] += incoming_total
+            continue
+        current_clients = current.get('clients') or {}
+        current_total = int(current_clients.get(client, 0))
+        other_clients = {
+            name
+            for (name, value) in current_clients.items()
+            if name != client and int(value or 0) > 0
+        }
+        if not other_clients:
+            if incoming_total > current_total or int(current.get('totalTokens', 0)) <= 0:
+                state['days'][day] = copy.deepcopy(incoming)
+                stats['replaced_days'] += 1
+                stats['added_tokens'] += max(0, incoming_total - current_total)
+            continue
+        delta_total = max(0, incoming_total - current_total)
+        if delta_total <= 0:
+            continue
+
+        def client_delta(map_key: str) -> int:
+            old = int((current.get(map_key) or {}).get(client, 0))
+            new = int((incoming.get(map_key) or {}).get(client, 0))
+            return max(0, new - old)
+
+        delta_messages = client_delta('clientMessages')
+        delta_cache_read = client_delta('clientCacheReads')
+        delta_cache_write = client_delta('clientCacheWrites')
+        delta_output = client_delta('clientOutputs')
+        current['totalTokens'] = int(current.get('totalTokens', 0)) + delta_total
+        current['cacheReadTokens'] = int(current.get('cacheReadTokens', 0)) + delta_cache_read
+        current['cacheWriteTokens'] = int(current.get('cacheWriteTokens', 0)) + delta_cache_write
+        current['outputTokens'] = int(current.get('outputTokens', 0)) + delta_output
+        current['timedTokens'] = int(current.get('timedTokens', 0)) + delta_total
+        current['timedOutputTokens'] = int(current.get('timedOutputTokens', 0)) + delta_output
+        current['messageCount'] = int(current.get('messageCount', 0)) + delta_messages
+        tm.add_number_map(current.setdefault('clients', {}), {client: delta_total})
+        tm.add_number_map(current.setdefault('clientMessages', {}), {client: delta_messages})
+        tm.add_number_map(current.setdefault('clientCacheReads', {}), {client: delta_cache_read})
+        tm.add_number_map(current.setdefault('clientCacheWrites', {}), {client: delta_cache_write})
+        tm.add_number_map(current.setdefault('clientOutputs', {}), {client: delta_output})
+        old_models = (current.get('clientModels') or {}).get(client, {})
+        new_models = (incoming.get('clientModels') or {}).get(client, {})
+        for (model, new_value) in new_models.items():
+            model_delta = max(0, int(new_value) - int(old_models.get(model, 0)))
+            if model_delta <= 0:
+                continue
+            tm.add_number_map(current.setdefault('models', {}), {model: model_delta})
+            tm.add_number_map(
+                current.setdefault('clientModels', {}).setdefault(client, {}),
+                {model: model_delta},
+            )
+            model_total = max(1, int(new_value))
+            model_cache = int((incoming.get('modelCacheReads') or {}).get(model, 0))
+            model_output = int((incoming.get('modelOutputs') or {}).get(model, 0))
+            cache_delta = int(round(model_cache * model_delta / model_total))
+            output_delta = int(round(model_output * model_delta / model_total))
+            if cache_delta:
+                tm.add_number_map(
+                    current.setdefault('modelCacheReads', {}),
+                    {model: cache_delta},
+                )
+            if output_delta:
+                tm.add_number_map(
+                    current.setdefault('modelOutputs', {}),
+                    {model: output_delta},
+                )
+        stats['added_tokens'] += delta_total
+    return stats
+
+
+def ghoul_aggregate_days(
+    days: dict[str, dict[str, Any]],
+    predicate: Any=None,
+) -> dict[str, Any]:
+    result = tm.empty_period()
+    for (day, period) in days.items():
+        if predicate is not None and (not predicate(day)):
+            continue
+        tm.add_period(result, period)
+    return result
+
+
+def ghoul_build_payload(
+    state: dict[str, Any],
+    config: dict[str, Any],
+    now: dt.datetime,
+    rates_by_model: dict[str, dict[str, float]] | None=None,
+) -> dict[str, Any]:
+    offset = int(config['utc_offset_minutes'])
+    windows = tm.period_windows(now, offset, str(config['time_zone_name']))
+    days = state['days']
+    today_key = windows['today']['key']
+    month_prefix = windows['month']['key']
+    today_period = days.get(today_key, tm.empty_period())
+    month_period = ghoul_aggregate_days(days, lambda day: day.startswith(month_prefix))
+    all_time = ghoul_aggregate_days(days)
+    labels = config.get('client_labels') or {}
+    clients = sorted({tm.display_client(client, labels) for client in all_time.get('clients', {})})
+    payload = {
+        'deviceId': config['device_id'],
+        'hostname': str(config.get('hostname') or config.get('ssh_host') or socket.gethostname()),
+        'platform': 'linux-x86_64',
+        'agentVersion': '1.0.0',
+        'agentRuntime': 'ghoul-ssh-collector',
+        'updatedAt': tm.iso_z(now),
+        'trackedClients': clients,
+        'clientStatus': {client: 'active' for client in clients},
+        'projectsEnabled': False,
+        'historyAvailable': True,
+        'history': tm.build_history(
+            days,
+            windows,
+            int(config['history_daily_max_days']),
+            rates_by_model,
+            labels,
+        ),
+        'periodWindows': windows,
+        'periods': {
+            'today': tm.period_to_payload(today_period, rates_by_model, labels),
+            'month': tm.period_to_payload(month_period, rates_by_model, labels),
+            'allTime': tm.period_to_payload(all_time, rates_by_model, labels),
+        },
+    }
+    return tm.fit_payload(payload, int(config['payload_max_bytes']))
+
+
+def ghoul_run_cycle(config: dict[str, Any], args: argparse.Namespace) -> int:
+    state_path = Path(config['state_file'])
+    if args.rebuild:
+        previous = ghoul_load_state(state_path) if state_path.exists() else ghoul_empty_state()
+        state = ghoul_empty_state()
+        state['pricing'] = previous.get('pricing', {})
+    else:
+        state = ghoul_load_state(state_path)
+    database_stats: list[dict[str, Any]] = []
+    for database in config['databases']:
+        if not database.get('enabled', True):
+            continue
+        db_state = state['databases'].get(str(database['name']), {})
+        last_id = int(db_state.get('last_id') or 0) if isinstance(db_state, dict) else 0
+        try:
+            rows = ghoul_collect_database(config, database, last_id)
+        except ghoul_ConfigError as exc:
+            if not database.get('optional'):
+                raise
+            if args.verbose:
+                print(
+                    f"[ghoul-export] database {database['name']} skipped: {exc}",
+                    file=sys.stderr,
+                )
+            database_stats.append({
+                'name': database['name'],
+                'client_id': database['client_id'],
+                'rows': 0,
+                'new': 0,
+                'ignored': 0,
+                'bad_time': 0,
+                'max_id': last_id,
+                'skipped': True,
+            })
+            continue
+        stats = ghoul_ingest_rows(state, rows, database, config)
+        database_stats.append({
+            'name': database['name'],
+            'client_id': database['client_id'],
+            **stats,
+        })
+    (gateway_days, gateway_stats) = ghoul_gateway_days(config)
+    gateway_reconcile = ghoul_reconcile_gateway_days(
+        state,
+        gateway_days,
+        str(config['gateway_client_id']),
+    )
+    now = dt.datetime.now(dt.timezone.utc)
+    model_totals = ghoul_collect_model_totals(state)
+    models_by_volume = [
+        model
+        for (model, _) in sorted(
+            model_totals.items(),
+            key=lambda item: (-item[1], item[0]),
+        )
+    ]
+    provider = tm.PricingProvider(
+        config,
+        state.setdefault('pricing', {}),
+        now,
+        log_prefix='[ghoul-export]',
+    )
+    rates_by_model = provider.resolve_models(models_by_volume, model_totals)
+    payload = ghoul_build_payload(state, config, now, rates_by_model)
+    commit = not (args.dry_run or args.print_payload)
+    if commit:
+        ghoul_save_state(state_path, state, now)
+    totals = payload['periods']['allTime']
+    if args.print_payload:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        rows = sum(int(item.get('rows') or 0) for item in database_stats)
+        new = sum(int(item.get('new') or 0) for item in database_stats)
+        ignored = sum(int(item.get('ignored') or 0) for item in database_stats)
+        bad_time = sum(int(item.get('bad_time') or 0) for item in database_stats)
+        skipped = sum(1 for item in database_stats if item.get('skipped'))
+        print(
+            f"[ghoul-export] databases={len(database_stats)} rows={rows} new={new} "
+            f"ignored={ignored} bad_time={bad_time} skipped={skipped} "
+            f"gateway_days={gateway_reconcile['days']} "
+            f"gateway_added={gateway_reconcile['added_tokens']} "
+            f"clients={len(payload['trackedClients'])} "
+            f"allTimeTokens={totals['totalTokens']} allTimeCostUsd={totals['costUsd']:.6f}",
+            flush=True,
+        )
+        if args.verbose:
+            print(
+                f"[ghoul-export] gateway files={gateway_stats['files']} "
+                f"rows={gateway_stats['rows']} matched={gateway_stats['matched']} "
+                f"accepted={gateway_stats['accepted']} "
+                f"duplicates={gateway_stats['duplicates']} "
+                f"reconciled_days={gateway_reconcile['days']} "
+                f"replaced_days={gateway_reconcile['replaced_days']} "
+                f"added_days={gateway_reconcile['added_days']} "
+                f"added_tokens={gateway_reconcile['added_tokens']}",
+                flush=True,
+            )
+            for item in database_stats:
+                status = ' skipped' if item.get('skipped') else ''
+                print(
+                    f"[ghoul-export] database {item['name']} client={item['client_id']}{status} "
+                    f"rows={item['rows']} new={item['new']} ignored={item['ignored']} "
+                    f"bad_time={item['bad_time']} last_id={item['max_id']}",
+                    flush=True,
+                )
+    if args.dry_run or args.print_payload:
+        return 0
+    secret = tm.read_secret(config)
+    result = tm.push_with_retry(config, payload, secret)
+    print(
+        f"[ghoul-export] pushed device={result.get('deviceId', config['device_id'])} "
+        f"bytes={tm.payload_size(payload)}",
+        flush=True,
+    )
+    return 0
+
+
+def ghoul_main(argv: list[str] | None=None) -> int:
+    args = ghoul_parse_args(argv)
+    try:
+        config = ghoul_load_config(args)
+    except ghoul_ConfigError as exc:
+        print(f'[ghoul-export] error: {exc}', file=sys.stderr)
+        return 2
+    lock_handle = None
+    try:
+        if not (args.dry_run or args.print_payload):
+            lock_handle = tm.acquire_lock(Path(config['state_file']))
+        if args.reset_state:
+            state_path = Path(config['state_file'])
+            try:
+                state_path.unlink()
+            except FileNotFoundError:
+                pass
+            print(f'[ghoul-export] reset state {state_path}', flush=True)
+            return 0
+        while True:
+            try:
+                ghoul_run_cycle(config, args)
+            except tm.PushAuthError as exc:
+                print(f'[ghoul-export] error: {exc}', file=sys.stderr)
+                return 3
+            except (ghoul_ConfigError, tm.PushPayloadError, tm.PushRetryError, OSError) as exc:
+                print(f'[ghoul-export] error: {exc}', file=sys.stderr)
                 if args.once:
                     return 1
             if args.once:
@@ -3127,6 +4087,7 @@ SOURCE_PREFIX = {
     "artex": "artex_",
     "cc_switch": "cc_",
     "deepseek_harness": "dsh_",
+    "ghoul": "ghoul_",
 }
 
 SOURCE_LABELS = {
@@ -3135,6 +4096,7 @@ SOURCE_LABELS = {
     "artex": "ARTEX",
     "cc_switch": "cc-switch",
     "deepseek_harness": "DeepSeek Harness",
+    "ghoul": "Ghoul",
 }
 
 UNIFIED_DEFAULT_CONFIG = {
@@ -3173,6 +4135,11 @@ UNIFIED_DEFAULT_CONFIG = {
             "enabled": True,
             "ssh_profile": "example",
         },
+        "ghoul": {
+            **copy.deepcopy(ghoul_DEFAULT_CONFIG),
+            "enabled": True,
+            "ssh_profile": "example",
+        },
     },
 }
 
@@ -3184,6 +4151,7 @@ SOURCE_PATH_KEYS = (
     "ssh_key_file",
     "log_glob",
     "log_dir",
+    "gateway_log_glob",
 )
 
 
@@ -3242,10 +4210,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help=f"collector config path (default: {DEFAULT_CONFIG_PATH} when it exists)",
     )
-    parser.add_argument(
+    source_group = parser.add_mutually_exclusive_group()
+    source_group.add_argument(
         "--source",
         action="append",
         help="source name or comma-separated names; may be repeated",
+    )
+    source_group.add_argument(
+        "--all",
+        action="store_true",
+        help="run every configured source once, including disabled sources",
     )
     parser.add_argument("--once", action="store_true", help="run one cycle and exit")
     parser.add_argument("--interval", type=int, help="loop interval in seconds")
@@ -3256,7 +4230,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-pricing", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--list-sources", action="store_true")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.all:
+        args.once = True
+    return args
 
 
 def _load_config(args: argparse.Namespace) -> tuple[dict[str, Any], Path]:
@@ -3305,6 +4282,8 @@ def _selected_sources(
     args: argparse.Namespace,
     config: dict[str, Any],
 ) -> list[str]:
+    if args.all:
+        return list(config["sources"])
     requested: list[str] = []
     for item in args.source or []:
         requested.extend(part.strip() for part in str(item).split(",") if part.strip())
@@ -3368,7 +4347,7 @@ def _run_sources(
         if not isinstance(spec, dict):
             failures.append((name, "source config is missing"))
             continue
-        if not spec.get("enabled", True) and not args.source:
+        if not spec.get("enabled", True) and not args.source and not args.all:
             continue
         try:
             code = _run_embedded_source(name, spec, args)
