@@ -76,7 +76,8 @@ func (p *Pool) ModelLockView() []ModelLockRow {
 		}
 		routable[realm]++
 		for model, mc := range e.modelCooldowns {
-			if mc.AuditOnly || mc.Until.IsZero() || !now.Before(mc.Until) {
+			deadline := modelCooldownDeadline(mc.Until, mc.ResetAt)
+			if mc.AuditOnly || deadline.IsZero() || !now.Before(deadline) {
 				continue
 			}
 			key := realm + "\x1f" + model
@@ -86,12 +87,12 @@ func (p *Pool) ModelLockView() []ModelLockRow {
 				rows[key] = a
 			}
 			a.locked++
-			if a.unlockAt.IsZero() || mc.Until.Before(a.unlockAt) {
-				a.unlockAt = mc.Until
+			if a.unlockAt.IsZero() || deadline.Before(a.unlockAt) {
+				a.unlockAt = deadline
 				a.reason = mc.Reason
 			}
-			if a.fullyAt.IsZero() || mc.Until.After(a.fullyAt) {
-				a.fullyAt = mc.Until
+			if a.fullyAt.IsZero() || deadline.After(a.fullyAt) {
+				a.fullyAt = deadline
 			}
 		}
 	}
