@@ -175,6 +175,50 @@ func TestCreditLegacyRateFallback(t *testing.T) {
 	}
 }
 
+func TestCreditDailyMergesHoursAndSeparatesRealms(t *testing.T) {
+	r := New("")
+	d1 := time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local)
+	d2 := time.Date(2026, 12, 21, 9, 0, 0, 0, time.Local)
+	r.Add(d1, "cn", "u1", "m", Delta{Credit: 1.25, HasCredit: true}, true)
+	r.Add(d1.Add(2*time.Hour), "cn", "u2", "m", Delta{Credit: 2.75, HasCredit: true}, true)
+	r.Add(d1, "global", "g1", "m", Delta{Credit: 4, HasCredit: true}, true)
+	r.Add(d1.Add(time.Hour), "cn", "u1", "m", Delta{}, true) // 无 credit：不计消耗
+	r.Add(d2, "cn", "u1", "m", Delta{Credit: 3, HasCredit: true}, true)
+
+	rows, since := r.CreditDaily("2026-12-20", "2026-12-21")
+	if since != "2026-12-20" {
+		t.Fatalf("since=%q want 2026-12-20", since)
+	}
+	got := map[string]CreditDay{}
+	for _, row := range rows {
+		got[row.Date+"|"+row.Realm] = row
+	}
+	if len(got) != 3 {
+		t.Fatalf("应聚合为 3 行，得到 %+v", rows)
+	}
+	if c := got["2026-12-20|cn"]; c.Credits != 4 || c.Samples != 2 {
+		t.Fatalf("国内 12-20 消耗不符: %+v", c)
+	}
+	if g := got["2026-12-20|global"]; g.Credits != 4 || g.Samples != 1 {
+		t.Fatalf("国际 12-20 消耗不符: %+v", g)
+	}
+	if c := got["2026-12-21|cn"]; c.Credits != 3 || c.Samples != 1 {
+		t.Fatalf("国内 12-21 消耗不符: %+v", c)
+	}
+}
+
+func TestCreditDailyIncludesRolledDayBuckets(t *testing.T) {
+	r := New("")
+	old := time.Now().AddDate(0, 0, -100)
+	r.Add(old, "global", "u", "m", Delta{Credit: 7.5, HasCredit: true}, true)
+	r.Rollup(time.Now())
+	day := old.Format(dayLayout)
+	rows, _ := r.CreditDaily(day, day)
+	if len(rows) != 1 || rows[0].Realm != "global" || rows[0].Credits != 7.5 || rows[0].Samples != 1 {
+		t.Fatalf("折叠日桶未进入积分日汇总: %+v", rows)
+	}
+}
+
 // Snapshot 全口径窗口过滤：窗口外的数据不进**任何**聚合（卡片/表格/时序），
 // 切窗口数字随之变化；hours=0 全部历史。Buckets 为窗口内命中的桶数。
 func TestSnapshotWindowFilter(t *testing.T) {
