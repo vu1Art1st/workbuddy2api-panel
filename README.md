@@ -73,7 +73,7 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 | 🔄 **多账号池** | 快过期积分加权 + 成本分层 + 加权随机选号，Top-5 候选 + 防惊群 |
 | 🛡️ **熔断与冷却** | 429 软冷却 600s 起指数退避（封顶 `soft_rate_max`）、404 固定 60s 短冷却、402 硬冷却至次日 04:00、连续失败熔断、在途租约限流 |
 | 🧲 **会话粘性** | 同一会话（`conversation_id`）尽量绑定同一账号，TTL 滚动续期，失败自动解绑，可镜像 Redis 防重启丢失 |
-| ⏰ **定时任务** | 签到（09/21 点，末尾自动跑**连登管家**：兑换已解锁档位 + 抽完抽奖次数）+ 活跃上报（10 点，点亮连登 / 解锁领养 + streak 自检）+ 猫猫旅行（09/21 点，独立排程）+ token 保活（22 点），四类独立开关 |
+| ⏰ **定时任务** | 签到（09/21 点，CN / Global 个人账号均支持；末尾自动跑**连登管家**：兑换已解锁档位 + 抽完抽奖次数）+ 活跃上报（10 点，点亮连登 / 解锁领养 + streak 自检）+ 猫猫旅行（09/21 点，独立排程）+ token 保活（22 点），四类独立开关 |
 | ⚡ **流式 + 非流式** | 出站强制 `stream:true`；SSE 帧按规范白名单重建；非流式由本地聚合为单响应 |
 | 🧠 **推理模型兼容** | DeepSeek 思维链注入（`thinking.type=enabled` + 默认档）、`reasoning_content` 多轮回填、effort 档位自动降级 |
 | 🔍 **联网搜索** | `POST /v1/search/messages` 把上游 `/agenttool/v1/search` 包成 Anthropic Messages 兼容形态（DSH 等客户端的搜索 provider 零改动接入）；复用账号池选号 / 在途租约 / token 刷新 / 错误冷却，出站请求头对齐官方客户端 |
@@ -404,7 +404,7 @@ curl -s http://localhost:7863/v1/search/messages \
 | `logging.request_archive_max_mb` | `100` | 请求归档总容量上限（MiB）；超限优先删除最旧文件 |
 | `cooldown.soft_rate` | `600s` | 软限流（429 / 限流文案）冷却基数；同一账号连续触发按 2 倍指数退避 |
 | `cooldown.soft_rate_max` | `2h` | 软冷却指数退避封顶 |
-| `schedule.checkin_hours` | `[9, 21]` | 每日本地时区整点签到 + 余额查询解冻。空数组 / `null` = 未配置回落默认（不是禁用） |
+| `schedule.checkin_hours` | `[9, 21]` | 每日本地时区整点签到 + 余额查询解冻；CN 与 Global 个人账号均支持。空数组 / `null` = 未配置回落默认（不是禁用） |
 | `schedule.travel_hours` | `[9, 21]` | 每日本地时区整点推进猫猫旅行状态机（领养 / 派出 / 领奖） |
 | `schedule.activity_hours` | `[10]` | 每日本地时区整点对话活跃上报（点亮连登 + 解锁 `first_buddy`） |
 | `schedule.keepalive_hours` | `[22]` | 每日本地时区整点刷新 token 保活 |
@@ -415,6 +415,12 @@ curl -s http://localhost:7863/v1/search/messages \
 | `schedule.keepalive_enabled` | `true` | token 保活总开关 |
 | `schedule.blackcat_enabled` | `true` | 夜猫子总开关 |
 | `schedule.include_disabled_in_tasks` | `false` | 让**保号类**四任务（签到 / 活跃上报 / token 保活 / 余额刷新）对**已禁用**账号也执行——「禁用」只关选号，不停保号。`false`（默认）保持「禁用的跳过」 |
+| `WB2A_CHECKIN_DELAY_MIN_SECONDS` / `WB2A_CHECKIN_DELAY_MAX_SECONDS` | `5` / `15` | 相邻两次真实签到请求的随机间隔（秒，0–600）；定时与面板「全部签到」共用，避免多账号集中请求形成行为聚类 |
+| `egress.enabled` | `false` | 是否启用同进程第二 listener 的通用 OpenAI 兼容出口；启用后不经过 WorkBuddy 账号池 |
+| `egress.listen` | `:7864` | 通用出口监听地址，必须与主 `listen` 不同；改动需重启 |
+| `egress.base_url` | 空 | 通用出口上游 base（如移动云 `https://zhenze-huhehaote.cmecloud.cn/tokenplan/v1`）；请求 `/v1/...` 会映射到该 base |
+| `egress.api_key` / `egress.api_key_env` | 空 / `WB2A_EGRESS_API_KEY` | 上游静态 Bearer API Key；`api_key` 为空时读 `api_key_env` 指定的环境变量 |
+| `egress.header_timeout_seconds` | `120` | 通用出口等待上游响应头的超时；流式响应不受总时长限制 |
 | `upstream.timeout_seconds` | `120` | 短 RPC（刷新 / 签到 / 余额 / 模型列表）总时长上限 |
 | `upstream.header_timeout_seconds` | 回落 `timeout_seconds` | 聊天首字节前（响应头）上限 |
 | `upstream.idle_timeout_seconds` | `300` | 聊天流中空闲上限（活跃续命，静默断流） |
@@ -572,7 +578,7 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 
 | 任务 | 开关（默认 true） | 时刻（默认） | 行为 |
 |---|---|---|---|
-| 签到 | `schedule.checkin_enabled` | `checkin_hours` `[9, 21]` 整点 | 签到 + 余额查询；余额恢复则解冻冷却账号。**末尾追加连登管家**（见下） |
+| 签到 | `schedule.checkin_enabled` | `checkin_hours` `[9, 21]` 整点 | CN / Global 个人账号签到 + 余额查询；余额恢复则解冻冷却账号。Global 走 `/v2/billing/meter/daily-checkin` 与桌面端签到头。**末尾追加连登管家**（见下） |
 | 活跃上报 | `schedule.activity_enabled` | `activity_hours` `[10]` 整点 | 对话活跃上报（`chat_request_send` 事件，必须含 `userId`）；点亮连登 + 解锁 `first_buddy`；每号每天 1 次 |
 | 猫猫旅行 | `schedule.travel_enabled` | `travel_hours` `[9, 21]` 整点 | 独立排程：无猫领养 / `idle` 派出 / `arrived` 领奖 |
 | 保活 | `schedule.keepalive_enabled` | `keepalive_hours` `[22]` 整点 | 全账号刷新 token；session 失效**连续 3 次**才自动禁用 |
@@ -610,7 +616,7 @@ WARN: [server] stream ...: saw M native tool call block(s) but repaired none (to
 | `POST /billing/meter/compensation-status`（补偿状态查询） | 网关**在门控处一并跳过**（与 claim-compensation 同属无补偿体系的调用） |
 | `GET /activity/growth/*`（连登 / 旅行 / 热力图 / 抽奖）与 `GET /v2/activity/growth/tasks`（成长任务） | `403`「growth system is only available for personal users」 |
 
-因此网关对企业号**不发起**这五类调用（签到 / 活跃上报 / 猫猫旅行 / 夜猫子 / 连登管家），面板也不渲染「签到」「任务」按钮（只留「额度」）。判定（`auth.Auth.IsEnterprise()`）与既有 `IsGlobal()`（D4 门控）在**同一批引用处并列书写**，`upstream` 侧零改动。
+因此网关对企业号**不发起**这五类调用（签到 / 活跃上报 / 猫猫旅行 / 夜猫子 / 连登管家），面板也不渲染「签到」「任务」按钮（只留「额度」）。企业判定由 `auth.Auth.IsEnterprise()` 单独完成；国际版个人账号仍支持签到，但旅行、补偿、夜猫子与成长任务继续按 `IsGlobal()` 门控。
 
 **企业版照常的能力**：选号派发、保活（token 刷新仍必需——不刷新同样会过期失效）、额度查询。
 
@@ -838,14 +844,14 @@ http://127.0.0.1:7863/panel/
 上游接口均为 CodeBuddy 官方 CLI / 插件使用的**非公开 / 逆向接口**，未见公开 API 文档；路径及 Host 以代码内常量为准（见文末出处表）。两类 base：
 
 - **`copilot.tencent.com`**：聊天补全（SSE）、token 刷新、OAuth、模型列表、growth 域（旅行 / streak）
-- **`www.codebuddy.cn`**：每日签到、余额查询、活跃上报
+- **`www.codebuddy.cn` / `www.workbuddy.ai`**：每日签到、余额查询、活跃上报（按账号 realm 切换；Global 签到使用 `/v2/billing/meter/daily-checkin`）
 
 | 相对路径（绝对路径见出处表） | 方法 | 用途 |
 |---|---|---|
 | `chat/completions` | POST | 聊天补全（SSE） |
 | `console/enterprises/personal/models` | GET | 动态模型列表 |
 | `plugin/auth/token/refresh` | POST | token 刷新 |
-| `billing/meter/daily-checkin` | POST | 每日签到 |
+| `v2/billing/meter/daily-checkin` | POST | 每日签到（CN / Global 个人账号；Global 使用 `WorkBuddyAI/5.12.5` 桌面端签到请求头） |
 | `billing/meter/get-user-resource` | POST | 余额查询 |
 | `billing/meter/compensation-status` | POST | **补偿活动状态**（`active` / `claimed` / `credit_num` / `validity_period` / `end_time`）；`active=false` 是「当前无活动」的正常 200，不算错误 |
 | `report` | POST | 对话活跃上报（`chat_request_send` 事件数组，必须含 `userId`；点亮连登 / 解锁领养） |
@@ -917,9 +923,13 @@ http://127.0.0.1:7863/panel/
 
 二进制不在 git 中：脚本首次使用自动 `go build` 对应 `cmd/*`（Docker 镜像内已预编译）。
 
-Token Monitor 采集配置优先读取 `scripts/token_monitor_collector.json`（已在 `.gitignore` 中排除，可保存 SSH 密码）。未创建时使用脚本默认值；可用 `--source wb2api,cobble` 只运行指定来源，或用 `--dry-run --print-payload` 做只读核对。
+Token Monitor 采集配置优先读取 `scripts/token_monitor_collector.json`（已在 `.gitignore` 中排除，可保存 SSH 密码）。未创建时使用脚本默认值；可用 `--source wb2api,cobble` 只运行指定来源，或用 `--dry-run --print-payload` 做只读核对。`client_labels` 会把推送的客户端 key 改写为映射值，因此默认保持规范客户端 ID（如 `dsh`、`claude`），让 Token Monitor 自己映射显示名和内置图标（DSH 内置图标要求 key 为 `dsh`，若被改写为 `DeepSeek Harness` 会被归一化成 `deepseek-harness` 从而丢失图标）。
 
-统一采集器的设备命名与归属如下：`kali-artex`、`kali-cobble`、`kali-cc-switch`、`kali-deepseek-harness`、`kali-ghoul` 和 `desktop-nsh112h-wb2api`。Claude 统一由 Kali 的 cc-switch 源统计，wb2api UA 源排除 `codex`、`claude` 和 `go-http-client`，避免与桌面本机采集、cc-switch 和 Ghoul 重复计数；cc-switch 的 `provider_since` 用于排除此前已由 wb2api 统计的 wb2api provider 历史。Ghoul 源读取 `ghoul_bench` 测试库并记为 `ghoul-test`，正式库只采集 `2026-12-09T16:00:00Z` 之后的账本，Token 总量按 `input_tokens + output_tokens` 计算；bench 库不可用或主键重置时，会从本地 wb2api 日志对账 Kali `Go-http-client` 的 `cn:hy4flash-free` 用量。DSH 同时存在 projcache 会话快照和 transcript 时，以 transcript 逐消息事件为准；会话快照只补充没有 transcript 覆盖的会话，避免同一会话被重复累计。ARTEX、Cobble、DSH 默认拒绝在本地状态为空且远端无记录时推送空快照。
+ARTEX、Ghoul、SiYuan 不在 Token Monitor 内置图标列表（`VENDOR_IDS`）中，且推送协议本身不携带图标字段。如需在本机 Token Monitor 中显示这三个客户端的品牌图标，可运行 `python scripts/patch_token_monitor_branding.py`：脚本会把 `scripts/token_monitor_icons/` 下的 SVG 注册进 Token Monitor 的 `app.asar`（首次自动备份为 `app.asar.bak-branding`），并重启 Token Monitor。脚本幂等可重复执行，Token Monitor 升级覆盖 `app.asar` 后重跑即可。
+
+统一采集器现在有 2 个源：`wb2api`（本机网关请求归档，按 UA / egress 归类）与 `cc_switch`。ARTEX、Ghoul、Cobble 不再单独通过 SSH/数据库采集，统一由 `wb2api` 源归属：`Go-http-client/1.1` 归为 ARTEX，`Go-http-client/6.9` 归为 Ghoul，`Cobble/0.1.0` 归为 Cobble；其他版本的 `go-http-client` 继续排除。Claude 与 DSH 统一由 Kali 的 cc-switch 源统计：读取 `cc-switch.db` 的 `proxy_request_logs`，`app_types` 包含 `claude`/`dsh`，`data_sources` 包含 `proxy`/`dsh_session`，按 `app_type_client_ids` 分别归为 `claude` 与 `dsh`；不再读取 Kali 的 `.dsh` 目录。wb2api UA 源排除 `codex`、`claude`，避免与 cc-switch 重复计数；cc-switch 的 `provider_since` 用于排除此前已由 wb2api 统计的 wb2api provider 历史。旧的 `kali-artex`、`kali-ghoul`、`kali-deepseek-harness`、`kali-cobble` 设备已从 Token Monitor Hub 归档移除；这些设备在请求日志保留期之前的历史日期已从旧采集状态回填到 `desktop-nsh112h-wb2api`，避免删除旧设备造成历史用量丢失。cc-switch 默认拒绝在本地状态为空且远端无记录时推送空快照。
+
+`egress` 通用出口与 wb2api 同进程、独立 listener：入站复用网关 Bearer `api_key`，出站使用 `egress.api_key` 的静态 Bearer Key；只做 OpenAI 兼容透传，不套 WorkBuddy 的选号池、提示词清洗或模型前缀规则。请求记录写入同一个 `request-logs/requests-*.jsonl`，并带 `egress=mobile-cloud` 标记，因此 Token Monitor 的 `wb2api` 源可以直接按 `mobile-cloud` 客户端采集，不会与同 UA 的 ARTEX 混记；模型名保持上游原名不加前缀。出口用量同时写入 wb2api 面板的用量统计（realm/账号维度显示为「移动云」/「移动云出口」）。管理面板「配置 → 移动云出口」可直接修改启用开关、监听地址、Base URL 与上游 API Key；其中 API Key 保存后立即热生效（无需重启），监听地址/Base URL 改动仍需重启。移动云实测非流式与流式响应都会返回 `usage`（`prompt_tokens` / `completion_tokens` / `total_tokens` / `prompt_tokens_details.cached_tokens` / `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`），出口会把这些字段写入请求归档。
 
 ### 探测模型真实输出上限
 
