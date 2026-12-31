@@ -478,6 +478,12 @@ func (h *Handler) modelList() []map[string]any {
 func (h *Handler) fetchGlobalModels() ([]string, *auth.Auth) {
 	acct := h.cfg.Pool.PickExcludingForRealm(nil, "", "global")
 	if acct == nil {
+		// 默认全暂停时 global 模型目录仍应可查询：用未禁用（含暂停）账号探测。
+		if uids := h.cfg.Pool.ProbeUIDsForRealm("global"); len(uids) > 0 {
+			acct = h.cfg.Pool.AuthByUID(uids[0])
+		}
+	}
+	if acct == nil {
 		return nil, nil
 	}
 	return h.cfg.Upstream.FetchGlobalModels(acct), acct
@@ -506,11 +512,10 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	}
 	dynamicModelsCache.RUnlock()
 
-	uids := h.cfg.Pool.AvailableUIDsForRealm("cn")
-	if len(uids) == 0 {
-		return nil
-	}
-	acct := h.cfg.Pool.AuthByUID(uids[0])
+	// 账号可能全部处于「暂停选号」（默认状态）：目录拉取仍应可用。
+	// 优先取健康的非暂停个人版账号拉目录（个人版目录更全且企业号模型权限不同）；
+	// 没有非暂停号时回退 ProbeUIDsForRealm（包含暂停号，排除禁用号），并优先个人版。
+	acct := h.pickCatalogAccount("cn")
 	if acct == nil {
 		return nil
 	}
@@ -537,6 +542,34 @@ func (h *Handler) fetchDynamicModels() []upstream.ModelInfo {
 	dynamicModelsCache.lastFail = time.Time{} // 成功则清空负缓存
 	dynamicModelsCache.Unlock()
 	return infos
+}
+
+// pickCatalogAccount 为「拉模型目录」挑选代表账号：优先该域未暂停（参与选号）的账号，
+// 其中优先个人版（目录更全）；无可用时回退到未禁用账号（含暂停号，默认全暂停时仍可用）。
+func (h *Handler) pickCatalogAccount(realm string) *auth.Auth {
+	if h.cfg.Pool == nil {
+		return nil
+	}
+	pickFrom := func(uids []string) *auth.Auth {
+		var fallback *auth.Auth
+		for _, uid := range uids {
+			a := h.cfg.Pool.AuthByUID(uid)
+			if a == nil {
+				continue
+			}
+			if !a.IsEnterprise() {
+				return a
+			}
+			if fallback == nil {
+				fallback = a
+			}
+		}
+		return fallback
+	}
+	if acct := pickFrom(h.cfg.Pool.AvailableUIDsForRealm(realm)); acct != nil {
+		return acct
+	}
+	return pickFrom(h.cfg.Pool.ProbeUIDsForRealm(realm))
 }
 
 // cachedModelsSnapshot 只读模型目录缓存（TTL 内快照）；缓存冷/空 → nil。

@@ -1,6 +1,6 @@
 // trial.go global 专属「一次性 trial 加油包」领取：POST {billingBase}/billing/ide/trial。
 // 仅 global 账号适用（CN 无此端点）；幂等码 14051 = 已领过（视为正常，非错误）。
-// 这是 global 唯一天然的积分增益动作（无签到/任务中心，见 PLAN D4）。
+// 国际版的一次性加油包；每日签到走 DailyCheckin，二者互不替代。
 package upstream
 
 import (

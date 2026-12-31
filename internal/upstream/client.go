@@ -285,6 +285,12 @@ const modelBlockCode = "11102"
 // 负缓存：换有权限的账号仍可能成功，全部账号都拒绝时再向客户端报模型不可用。
 const modelForbiddenCode = "11158"
 
+// modelAccountForbiddenCode 11136 "model not allowed"（实测企业版账号请求未配置的
+// 个人版模型时返回 HTTP 400 + 该 code，msg="model not allowed"）。与 11158 同属
+// 账号类型/配置维度无权使用该模型：换有权限的账号可能成功，绝不可落 ErrClient
+// 喂连败降权（否则企业号会因个人版模型请求连败被全账号临时出池）。
+const modelAccountForbiddenCode = "11136"
+
 // modelBlockMsgMarker 11102 答复的确定性文案（官方 error message 固定短语）。
 // 只收这个窄短语，不收 "model ... not found" 宽正则——后者会误伤其他业务的
 // not found 措辞。
@@ -301,12 +307,16 @@ const ModelBlockReason = "11102 model not available"
 // pool.BlockModelClear 同时识别 11102/11158 两种确定性的模型级拒绝。
 const ModelForbiddenReason = "11158 model not allowed for account type"
 
+// ModelAccountForbiddenReason 11136 负缓存条目的 reason 前缀。
+// pool.BlockModelClear 同样按 "11136" 前缀识别并清除。
+const ModelAccountForbiddenReason = "11136 model not allowed for account"
+
 // IsModelBlocked 报告 body 是否是「该后端无此模型」(11102) 或「该账号类型无权
-// 使用该模型」(11158) 的确定性答复。
+// 使用该模型」(11158 / 11136) 的确定性答复。
 //
 // 只比对 code/msg 等独立字段，绝不做整段文本子串匹配：错误体还带 requestId 等字段，
 // 拿整段文本匹配会把 code 撞在 ID 上、误避让一个本来能用的模型。判定 =
-// code 字段精确等于 "11102"/"11158"，或 msg/message 字段命中对应窄短语。
+// code 字段精确等于 "11102"/"11158"/"11136"，或 msg/message 字段命中对应窄短语。
 // 只看 400/404：429 带这些 code 仍属限流语义。
 // 字段遍历覆盖顶层与 error 子对象两层。
 func IsModelBlocked(status int, body string) bool {
@@ -316,11 +326,12 @@ func IsModelBlocked(status int, body string) bool {
 	lower := strings.ToLower(body)
 	// 轻量预检：body 无任何已知 code/marker 时直接短路（大多数 4xx 零分配返回）。
 	if !strings.Contains(body, modelBlockCode) && !strings.Contains(body, modelForbiddenCode) &&
+		!strings.Contains(body, modelAccountForbiddenCode) &&
 		!strings.Contains(lower, modelBlockMsgMarker) && !strings.Contains(lower, modelForbiddenMsgMarker) {
 		return false
 	}
 	code, msg := modelBlockFields(body)
-	if code == modelBlockCode || code == modelForbiddenCode {
+	if code == modelBlockCode || code == modelForbiddenCode || code == modelAccountForbiddenCode {
 		return true
 	}
 	lowerMsg := strings.ToLower(msg)
@@ -328,9 +339,12 @@ func IsModelBlocked(status int, body string) bool {
 }
 
 // ModelBlockReasonFor 返回确定性模型拒绝对应的负缓存 reason。
-// 11158 是账号类型权限问题；其余已由 IsModelBlocked 确认的形态沿用 11102。
+// 11158 / 11136 是账号类型或账号配置权限问题；其余已由 IsModelBlocked 确认的形态沿用 11102。
 func ModelBlockReasonFor(body string) string {
 	code, msg := modelBlockFields(body)
+	if code == modelAccountForbiddenCode {
+		return ModelAccountForbiddenReason
+	}
 	if code == modelForbiddenCode || strings.Contains(strings.ToLower(msg), modelForbiddenMsgMarker) {
 		return ModelForbiddenReason
 	}
@@ -868,9 +882,9 @@ func (c *Client) chatPaths(a *auth.Auth) []string {
 // 统一走 billingJSON 发请求。
 const (
 	billingMeterPath   = "/billing/meter/get-user-resource"    // global 首选（国际版无 /v2 前缀）
-	dailyCheckinPath   = "/billing/meter/daily-checkin"        // global 首选
+	dailyCheckinPath   = "/billing/meter/daily-checkin"        // 旧候选，仅 global 404 兜底
 	billingMeterPathV2 = "/v2/billing/meter/get-user-resource" // CN 现状 / global fallback
-	dailyCheckinPathV2 = "/v2/billing/meter/daily-checkin"
+	dailyCheckinPathV2 = "/v2/billing/meter/daily-checkin"     // CN 与 global 签到首选
 )
 
 // billingMeterPaths 按 realm 返回 billing/meter 域路径候选序列：
@@ -884,10 +898,14 @@ func (c *Client) billingMeterPaths(a *auth.Auth) []string {
 	return []string{billingMeterPathV2}
 }
 
-// checkinMeterPaths 同上，针对 daily-checkin。
+// checkinMeterPaths 针对 daily-checkin。
+//
+// 2026-12-16 官方 WorkBuddy AI 5.12.5 国际版桌面端抓包确认：签到实际调用
+// POST https://www.workbuddy.ai/v2/billing/meter/daily-checkin（带 /v2），
+// 成功后业务码 code=0。因此 global 也以 /v2 为首选，旧无前缀路径只留作 404 兜底。
 func (c *Client) checkinMeterPaths(a *auth.Auth) []string {
 	if c.globalOn(a) {
-		return []string{dailyCheckinPath, dailyCheckinPathV2}
+		return []string{dailyCheckinPathV2, dailyCheckinPath}
 	}
 	return []string{dailyCheckinPathV2}
 }
@@ -2480,11 +2498,13 @@ func packageRemainUsed(a respAccount) (remain, used, size int64) {
 }
 
 // DailyCheckin 执行每日签到。已签到（业务 code 非 0）也返回错误，调用方按 msg 区分。
+// 国际版与国内版都支持；国际版走 /v2 路径与官方桌面端签到头（CheckinHeaders）。
 // 偶发上游 5xx（code 10000）做有界重试（见 retryBillingTransient）——单次抖动不再
 // 让该账号整天漏签；「已签到」等业务错误不重试。
 func (c *Client) DailyCheckin(a *auth.Auth) error {
 	return c.retryBillingTransient(func() error {
-		_, err := c.billingMeterJSON(a, c.checkinMeterPaths(a), http.MethodPost, map[string]any{})
+		_, err := c.billingMeterJSONWithHeaders(a, c.checkinMeterPaths(a), http.MethodPost,
+			map[string]any{}, c.CheckinHeaders)
 		return err
 	})
 }

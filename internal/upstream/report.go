@@ -25,6 +25,14 @@ const reportPath = "/v2/report"
 // 与 travel.go 的 growthJSON 对称（growth 域走 chatBase + BillingHeaders；billing 域走 billingBase）。
 // report/checkin 等 billing 端点共用：请求头统一 BillingHeaders，信封与错误语义同 doJSON。
 func (c *Client) billingJSON(a *auth.Auth, method, path string, body any) (json.RawMessage, error) {
+	return c.billingJSONWithHeaders(a, method, path, body, c.BillingHeaders)
+}
+
+// billingJSONWithHeaders 同 billingJSON，但允许调用方指定请求头构造器。
+// 国际版签到使用 CheckinHeaders（官方桌面端抓包形态），其余 billing 请求保持
+// BillingHeaders。
+func (c *Client) billingJSONWithHeaders(a *auth.Auth, method, path string, body any,
+	setHeaders func(*http.Request, *auth.Auth)) (json.RawMessage, error) {
 	var rdr io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -37,7 +45,10 @@ func (c *Client) billingJSON(a *auth.Auth, method, path string, body any) (json.
 	if err != nil {
 		return nil, err
 	}
-	c.BillingHeaders(req, a)
+	if setHeaders == nil {
+		setHeaders = c.BillingHeaders
+	}
+	setHeaders(req, a)
 	return c.doJSON(req)
 }
 
@@ -45,9 +56,15 @@ func (c *Client) billingJSON(a *auth.Auth, method, path string, body any) (json.
 // 按 realm 走双路径 fallback：global 先无 /v2 前缀，ErrNotFound 时二次换有 /v2 前缀
 // （上游新旧路径分叉）；cn 单路径（有 /v2）现状不变。仅 global realm 才有多路径。
 func (c *Client) billingMeterJSON(a *auth.Auth, paths []string, method string, body any) (json.RawMessage, error) {
+	return c.billingMeterJSONWithHeaders(a, paths, method, body, c.BillingHeaders)
+}
+
+// billingMeterJSONWithHeaders 同 billingMeterJSON，但允许按端点指定请求头构造器。
+func (c *Client) billingMeterJSONWithHeaders(a *auth.Auth, paths []string, method string, body any,
+	setHeaders func(*http.Request, *auth.Auth)) (json.RawMessage, error) {
 	var lastErr error
 	for i, path := range paths {
-		data, err := c.billingJSON(a, method, path, body)
+		data, err := c.billingJSONWithHeaders(a, method, path, body, setHeaders)
 		if err == nil {
 			return data, nil
 		}
