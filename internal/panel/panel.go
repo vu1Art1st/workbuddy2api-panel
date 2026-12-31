@@ -12,10 +12,13 @@ package panel
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,6 +73,10 @@ type Config struct {
 	// 写入；空或文件不存在 = model_probes 端点返回空集，面板不显示任何实测标注）。
 	// 只读展示：网关不解析、不依赖其内容做任何路由/出站决策。
 	ProbeFile string
+
+	// ModelVerifyFile global 模型可用性验证结果持久化文件（服务端保存，跨重启/跨浏览器保留）。
+	// 空时默认放在 state.json 同目录或 ./data/model-verify.json（测试可显式注入临时路径）。
+	ModelVerifyFile string
 }
 
 // Panel 管理面板 handler。挂载方式：外层 mux Handle("/panel/", panel)，
@@ -97,6 +104,9 @@ type Panel struct {
 	// 避免跨账号连续触发被上游判定为异常；领奖不受该冷却限制。
 	taskActionMu     sync.Mutex
 	taskActionLastAt time.Time
+
+	// verifyStore global 模型可用性验证结果（服务端持久化，除非再次验证否则保留）。
+	verifyStore modelVerifyStore
 
 	// 任务中心执行队列（taskcenter.go）。
 	queueOnce sync.Once
@@ -177,6 +187,10 @@ func New(cfg Config) *Panel {
 	if cfg.RedisMode == "" {
 		cfg.RedisMode = "noop"
 	}
+	verifyPath := cfg.ModelVerifyFile
+	if verifyPath == "" && cfg.ProbeFile != "" {
+		verifyPath = filepath.Join(filepath.Dir(cfg.ProbeFile), "model_verify.json")
+	}
 	p := &Panel{
 		cfg:     cfg,
 		mux:     http.NewServeMux(),
@@ -184,6 +198,7 @@ func New(cfg Config) *Panel {
 		logs:    NewRing(500),
 		logins:  map[string]loginSession{},
 	}
+	p.verifyStore.path = verifyPath
 	p.routes()
 	return p
 }
@@ -195,6 +210,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/{$}", p.index)
 	p.mux.HandleFunc("GET /panel/app.js", p.appScript)
 	p.mux.HandleFunc("GET /panel/mobile.css", p.mobileStyle)
+	p.mux.HandleFunc("GET /panel/theme.css", p.themeStyle)
 	p.mux.HandleFunc("GET /panel/mobile.js", p.mobileScript)
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
 	p.mux.HandleFunc("GET /panel/api/logs", p.withAuth(p.logsHandler))
@@ -204,6 +220,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/api/credit_trend", p.withAuth(p.creditTrend))
 	p.mux.HandleFunc("GET /panel/api/models", p.withAuth(p.models))
 	p.mux.HandleFunc("POST /panel/api/models/verify", p.withAuth(p.modelVerify))
+	p.mux.HandleFunc("GET /panel/api/models/verify", p.withAuth(p.modelVerifyList))
 	p.mux.HandleFunc("POST /panel/api/login/start", p.withAuth(p.loginStart))
 	p.mux.HandleFunc("GET /panel/api/login/poll", p.withAuth(p.loginPoll))
 	p.mux.HandleFunc("GET /panel/api/login/regions", p.withAuth(p.loginRegions))
@@ -632,25 +649,51 @@ func (p *Panel) models(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0)
 	var fetchErrs []string
 
-	// CN 域：有可用 CN 账号才查（此前无条件 Pool.Pick()+FetchModels——选中 global
-	// 账号时打 CN 端点必然失败，混合池表现为偶发 502，纯 global 池必炸）。
-	if uids := p.cfg.Pool.AvailableUIDsForRealm("cn"); len(uids) > 0 {
-		if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
-			infos, err := p.cfg.Upstream.FetchModels(acct)
-			if err != nil {
-				fetchErrs = append(fetchErrs, "cn: "+err.Error())
-			} else {
-				for _, mi := range infos {
-					out = append(out, panelModelEntry("cn", mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP))
-				}
-			}
+	// CN 域：个人版与企业版模型配置可能不同，分别拉取后合并（同 ID 优先个人版条目）。
+	// 取号用 ProbeUIDsForRealm：默认全暂停选号时也能查询模型列表。
+	cnUids := p.cfg.Pool.ProbeUIDsForRealm("cn")
+	var personalAcct, entAcct *auth.Auth
+	for _, uid := range cnUids {
+		a := p.cfg.Pool.AuthByUID(uid)
+		if a == nil {
+			continue
 		}
+		if a.IsEnterprise() {
+			if entAcct == nil {
+				entAcct = a
+			}
+		} else if personalAcct == nil {
+			personalAcct = a
+		}
+	}
+	cnMerged := make(map[string]map[string]any)
+	cnOrder := make([]string, 0)
+	fetchCN := func(acct *auth.Auth, label string) {
+		if acct == nil {
+			return
+		}
+		infos, err := p.cfg.Upstream.FetchModels(acct)
+		if err != nil {
+			fetchErrs = append(fetchErrs, label+": "+err.Error())
+			return
+		}
+		for _, mi := range infos {
+			if _, exists := cnMerged[mi.ID]; !exists {
+				cnOrder = append(cnOrder, mi.ID)
+			}
+			cnMerged[mi.ID] = panelModelEntry("cn", mi, mi.Efforts, mi.DefaultEffort, p.cfg.Upstream.HTTP)
+		}
+	}
+	fetchCN(personalAcct, "cn")
+	fetchCN(entAcct, "cn-enterprise")
+	for _, id := range cnOrder {
+		out = append(out, cnMerged[id])
 	}
 
 	// global 域：路由开关开且有可用 global 账号才查（独立目录端点，FetchGlobalModelInfos；
 	// Upstream.GlobalEnabled 是探测侧同一道闸，与 main 装配的 config global.enabled 一致）。
 	if p.cfg.Upstream.GlobalEnabled {
-		if uids := p.cfg.Pool.AvailableUIDsForRealm("global"); len(uids) > 0 {
+		if uids := p.cfg.Pool.ProbeUIDsForRealm("global"); len(uids) > 0 {
 			if acct := p.cfg.Pool.AuthByUID(uids[0]); acct != nil {
 				infos := p.cfg.Upstream.FetchGlobalModelInfos(acct)
 				if len(infos) == 0 {
@@ -810,11 +853,51 @@ func (p *Panel) accountPause(w http.ResponseWriter, r *http.Request) {
 // accountResume 解除暂停选号（幂等，对未暂停账号为空操作）。
 func (p *Panel) accountResume(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
-	if !p.cfg.Pool.Resume(uid) {
+	var body struct {
+		ReplaceUID string `json:"replace_uid"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	}
+	var ok bool
+	var err error
+	if body.ReplaceUID != "" {
+		ok, err = p.cfg.Pool.ResumeWithReplace(uid, body.ReplaceUID)
+	} else {
+		ok, err = p.cfg.Pool.ResumeChecked(uid)
+	}
+	if err != nil {
+		var limitErr *pool.ErrDomainActiveLimit
+		if errors.As(err, &limitErr) {
+			st := map[string]any{
+				"ok":     false,
+				"code":   "domain_active_limit",
+				"error":  "同一域（" + limitErr.Realm + "）最多同时启用 2 个账号参与选号（企业版算在国内域内）",
+				"realm":  limitErr.Realm,
+				"active": limitErr.Active,
+				"limit":  limitErr.Limit,
+			}
+			// 附带当前活跃账号信息，供前端弹窗选择要替换/暂停哪个。
+			var activeAccounts []map[string]any
+			for _, activeUID := range p.cfg.Pool.ActiveUidsForRealm(limitErr.Realm) {
+				if s, found := p.cfg.Pool.Status(activeUID); found {
+					activeAccounts = append(activeAccounts, map[string]any{
+						"uid": s.UID, "nickname": s.Nickname, "enterprise": s.Enterprise,
+					})
+				}
+			}
+			st["active_accounts"] = activeAccounts
+			writeJSON(w, http.StatusConflict, st)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !ok {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
 	}
-	log.Printf("panel: resume uid=%s（恢复参与选号）", uid)
+	log.Printf("panel: resume uid=%s replace=%s（恢复参与选号）", uid, body.ReplaceUID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

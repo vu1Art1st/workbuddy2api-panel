@@ -657,6 +657,8 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .rm-row input { flex: 1; }
 
 </style>
+<!-- 桌面视觉主题（方案 A + B 账号池布局）：置于主 <style> 之后、mobile.css 之前 -->
+<link rel="stylesheet" href="theme.css">
 <!-- 移动端适配：独立文件，必须在主 <style> 之后（@media 覆盖依赖层叠顺序） -->
 <link rel="stylesheet" href="mobile.css">
 </head>
@@ -664,28 +666,35 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 <div class="shell">
   <nav class="nav" id="navDrawer">
     <div class="brand">
-      <div class="name">WorkBuddy2API</div>
-      <div class="sub" id="navSub">控制台</div>
+      <div class="brand-logo" aria-hidden="true">W2</div>
+      <div class="brand-txt">
+        <div class="name">WorkBuddy2API</div>
+        <div class="sub" id="navSub">控制台</div>
+      </div>
     </div>
     <ul>
+      <li class="nav-cat" aria-hidden="true">资源池</li>
       <li><a href="#accounts" data-view="accounts" class="on">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="5.5" r="2.6"/><path d="M2.8 13.5c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"/></svg>
         账号池</a></li>
+      <li><a href="#models" data-view="models">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14 5v6L8 14.2 2 11V5z"/><path d="M2 5l6 3.2L14 5M8 8.2v6"/></svg>
+        模型与档位</a></li>
+      <li><a href="#packages" data-view="packages">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.2 5.4 8 2.5l5.8 2.9v5.2L8 13.5l-5.8-2.9z"/><path d="M2.2 5.4 8 8.3l5.8-2.9M8 8.3v5.2"/></svg>
+        积分构成</a></li>
+      <li class="nav-cat" aria-hidden="true">观测分析</li>
       <li><a href="#usage" data-view="usage">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 13.5h12"/><path d="M4.5 13.5V8.2M8 13.5V3.5M11.5 13.5v-3"/></svg>
         用量</a></li>
       <li><a href="#points" data-view="points">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 12.5 5.3 8l3 2.2L14 3.5"/><path d="M10.5 3.5H14V7"/></svg>
         积分统计</a></li>
-      <li><a href="#packages" data-view="packages">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.2 5.4 8 2.5l5.8 2.9v5.2L8 13.5l-5.8-2.9z"/><path d="M2.2 5.4 8 8.3l5.8-2.9M8 8.3v5.2"/></svg>
-        积分构成</a></li>
+      <li class="nav-cat" aria-hidden="true">自动化</li>
       <li><a href="#taskscenter" data-view="taskscenter">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 2.5h10v9H8l-3 3v-3H3z"/><path d="M6 6.5h4M6 9h2.5"/></svg>
         任务中心</a></li>
-      <li><a href="#models" data-view="models">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 14 5v6L8 14.2 2 11V5z"/><path d="M2 5l6 3.2L14 5M8 8.2v6"/></svg>
-        模型与档位</a></li>
+      <li class="nav-cat" aria-hidden="true">系统</li>
       <li><a href="#config" data-view="config">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.9M8 12.5v1.9M1.6 8h1.9M12.5 8h1.9M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3"/></svg>
         配置</a></li>
@@ -707,13 +716,14 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
       </button>
       <h2 id="ttl">账号池</h2>
       <span class="sep">/</span>
+      <span class="top-desc" id="topSubDesc">实时选号与容量健康</span>
       <span class="meta" id="subMeta">-</span>
       <div class="grow"></div>
       <button class="icon ghost" id="btnTheme" title="切换明暗（跟随系统 → 浅色 → 深色）" aria-label="切换主题">
         <svg id="icoTheme" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z"/></svg>
       </button>
-      <button id="btnRefresh">刷新</button>
-      <button class="primary" id="btnAdd">添加账号</button>
+      <button id="btnRefresh" data-view-btn="accounts">刷新余额</button>
+      <button class="primary" id="btnAdd" data-view-btn="accounts">添加账号</button>
     </div>
 
     <!-- 账号池 -->
@@ -728,79 +738,123 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
         <div class="stat"><div class="v" id="sSticky">-</div><div class="k">粘性会话</div></div>
       </div>
 
-      <!-- 卡片默认可见：此前 hidden + 「仅点检查才渲染」形成死锁（按钮藏在隐藏卡片里，
-           用户看不到也就点不到，issue #137）。现在进页面即用 /overview 的到期快照渲染
-           （数据来自 state.json，不经上游），「检查」按钮改为拉取逐包明细的增强入口。 -->
-      <div class="box" id="expBox">
-        <header>
-          <h3>积分到期提醒<span class="hint">按最近到期批次估算 · 日均需耗 = 批次剩余 ÷ 距到期天数 · 上游按失效时刻先后自动优先扣减（FEFO）</span></h3>
-          <span class="grow"></span>
-          <span class="note" id="expNote"></span>
-          <button class="xs" id="btnExpFold" aria-expanded="true">收起</button>
-          <button class="xs" id="btnExp">检查</button>
-        </header>
-        <div class="pad" id="expPad"><div id="expList"></div></div>
-      </div>
+      <!-- B 方案「主工作区 + 右侧洞察栏」：主区放核心表格，右侧放到期提醒与批处理 -->
+      <div class="acc-workbench">
+        <div class="acc-main">
+          <div class="box" id="compBox" hidden>
+            <header>
+              <h3>官方补偿<span class="hint">服务异常等限时补偿 · 查状态后按需领取</span></h3>
+              <span class="grow"></span>
+              <span class="note" id="compNote"></span>
+              <button class="xs" id="btnCompRefresh">检查</button>
+              <button class="xs primary" id="btnCompClaimAll">全部领取</button>
+            </header>
+            <div class="pad"><div id="compList"></div></div>
+          </div>
 
-      <!-- 官方补偿活动（issue #189）：「模型服务异常额外补偿 N 积分」这类限时补偿在账号侧
-           可见，但网关原先只在每日签到后盲领一次，「没有 / 已领过 / 领取真失败」三态在
-           日志里同构，补偿带截止日时签到一停就静默过期。这里把它显式摆出来：截止倒计时 +
-           逐号领取 + 全部领取。无生效活动时整卡隐藏——隐藏的是卡片本身、且渲染不依赖用户
-           点它，故不构成 issue #137 那种「入口藏在自己隐藏卡片里」的死锁。 -->
-      <div class="box" id="compBox" hidden>
-        <header>
-          <h3>官方补偿<span class="hint">服务异常等限时补偿 · 查状态后按需领取 · 不占用每日签到</span></h3>
-          <span class="grow"></span>
-          <span class="note" id="compNote"></span>
-          <button class="xs" id="btnCompRefresh">检查</button>
-          <button class="xs" id="btnCompClaimAll">全部领取</button>
-        </header>
-        <div class="pad"><div id="compList"></div></div>
-      </div>
+          <div class="box acc-table-box">
+            <header>
+              <h3>账号列表</h3>
+              <span class="grow"></span>
+              <span class="note" id="accNote"></span>
+            </header>
+            <div class="fbar acc-fbar">
+              <input type="search" id="accSearch" placeholder="搜索昵称 / UID / 备注…" aria-label="搜索账号">
+              <div class="chips acc-filter-chips" id="accFilterChips">
+                <button class="xs chip on" data-acc-filter="all">全部</button>
+                <button class="xs chip" data-acc-filter="ok">可用</button>
+                <button class="xs chip" data-acc-filter="paused">暂停</button>
+                <button class="xs chip" data-acc-filter="cn">国内</button>
+                <button class="xs chip" data-acc-filter="global">国际</button>
+              </div>
+              <span class="grow"></span>
+              <button class="xs" id="btnRemarks">备注</button>
+              <div class="batch-wrap">
+                <button class="xs" id="btnBatchMenu" aria-expanded="false" aria-controls="batchMenu">批量操作 ▾</button>
+                <div class="batch-menu" id="batchMenu" hidden>
+                  <button class="xs" id="btnCheckinAll">全部签到</button>
+                  <button class="xs" id="btnTravelAll">旅行巡检</button>
+                  <button class="xs" id="btnActivityAll">活跃上报</button>
+                  <button class="xs" id="btnKeepaliveAll">全部保活</button>
+                </div>
+              </div>
+            </div>
+            <div class="tbl-wrap acc-table-wrap">
+            <table class="acc">
+              <thead><tr>
+                <th class="mark" aria-hidden="true"></th>
+                <th>账号</th><th>状态</th><th>积分</th>
+                <th>成功 / 失败</th><th>在途</th><th>用量</th><th>最近成功</th><th class="c-acts"></th>
+              </tr></thead>
+              <tbody id="accBody"></tbody>
+            </table>
+            </div>
+          </div>
 
-      <div class="box">
-        <header>
-          <h3>账号池</h3>
-          <span class="grow"></span>
-          <span class="note" id="accNote"></span>
-          <button class="xs" id="btnRemarks">备注</button>
-          <button class="xs" id="btnCheckinAll">全部签到</button>
-          <button class="xs" id="btnTravelAll">旅行巡检</button>
-          <button class="xs" id="btnActivityAll">活跃上报</button>
-          <button class="xs" id="btnKeepaliveAll">全部保活</button>
-        </header>
-        <div class="tbl-wrap">
-        <table class="acc">
-          <thead><tr>
-            <th class="mark" aria-hidden="true"></th>
-            <th>账号</th><th>状态</th><th>积分</th>
-            <th>成功 / 失败</th><th>在途</th><th>用量</th><th>最近成功</th><th class="c-acts"></th>
-          </tr></thead>
-          <tbody id="accBody"></tbody>
-        </table>
+          <div class="box">
+            <header>
+              <h3>模型锁池 <span class="hint">不可用模型自动避让</span></h3>
+              <span class="grow"></span>
+              <span class="note" id="mlNote"></span>
+            </header>
+            <div class="tbl-wrap ml-table-wrap">
+            <table class="acc">
+              <thead><tr>
+                <th>模型</th><th>域</th><th>状态</th><th>可选 / 总数</th>
+                <th>锁定账号</th><th>最早解锁</th><th>全池解锁</th><th>原因</th>
+              </tr></thead>
+              <tbody id="mlBody"></tbody>
+            </table>
+            </div>
+          </div>
         </div>
-      </div>
 
-      <div class="box">
-        <header>
-          <h3>模型锁池 <span class="hint">哪些模型不能用、还要锁多久</span></h3>
-          <span class="grow"></span>
-          <span class="note" id="mlNote"></span>
-        </header>
-        <div class="tbl-wrap">
-        <table class="acc">
-          <thead><tr>
-            <th>模型</th><th>域</th><th>状态</th><th>可选 / 总数</th>
-            <th>锁定账号</th><th>最早解锁</th><th>全池解锁</th><th>原因</th>
-          </tr></thead>
-          <tbody id="mlBody"></tbody>
-        </table>
-        </div>
+        <aside class="acc-rail">
+          <!-- 卡片默认可见（issue #137）：不得给 expBox / expPad 写死 hidden -->
+          <div class="box rail-exp" id="expBox">
+            <header>
+              <h3>积分到期提醒</h3>
+              <span class="grow"></span>
+              <button class="xs ghost" id="btnExpFold" aria-expanded="true">收起</button>
+              <button class="xs" id="btnExp">检查</button>
+            </header>
+            <div class="pad" id="expPad">
+              <div class="exp-meta note" id="expNote"></div>
+              <div id="expList"></div>
+            </div>
+          </div>
+
+          <div class="box rail-quick">
+            <header><h3>快捷批处理</h3></header>
+            <div class="pad rail-quick-list">
+              <button type="button" class="rail-act" data-trigger="btnCheckinAll"><span>全部签到</span><span class="muted">全池</span></button>
+              <button type="button" class="rail-act" data-trigger="btnTravelAll"><span>旅行巡检</span><span class="muted">派出 + 领奖</span></button>
+              <button type="button" class="rail-act" data-trigger="btnActivityAll"><span>活跃上报</span><span class="muted">点亮连登</span></button>
+              <button type="button" class="rail-act" data-trigger="btnKeepaliveAll"><span>全部保活</span><span class="muted">刷新凭证</span></button>
+            </div>
+          </div>
+
+          <div class="box rail-policy">
+            <header><h3>当前调度</h3></header>
+            <div class="pad rail-policy-body">
+              <div class="rp-row"><span>选号策略</span><b id="railStrategy">—</b></div>
+              <div class="rp-row"><span>后台刷余额</span><b id="railBalIv">—</b></div>
+              <div class="rp-row"><span>运行时</span><b id="railUptime">—</b></div>
+              <button type="button" class="xs ghost rail-more" data-goto-view="config">调整调度与流量参数 →</button>
+            </div>
+          </div>
+        </aside>
       </div>
     </section>
 
     <!-- 任务中心 -->
     <section class="view" id="view-taskscenter" hidden>
+      <div class="kpi-strip tc-kpis">
+        <div class="kpi-cell"><div class="kpi-label">待办总数</div><div class="kpi-val" id="tcTotal">0</div><div class="kpi-foot" id="tcScanFoot">点击「扫描待办」拉取任务</div></div>
+        <div class="kpi-cell accent"><div class="kpi-label">可自动执行</div><div class="kpi-val" id="tcAuto">0</div><div class="kpi-foot">网关动作白名单内</div></div>
+        <div class="kpi-cell ok"><div class="kpi-label">已完成</div><div class="kpi-val" id="tcDone">0</div><div class="kpi-foot">本轮已完成或已领取</div></div>
+        <div class="kpi-cell warn"><div class="kpi-label">需手动完成</div><div class="kpi-val" id="tcManual">0</div><div class="kpi-foot">需在官方客户端交互</div></div>
+      </div>
       <div class="box">
         <header>
           <h3>任务执行队列 <span class="hint" id="qcSummary"></span></h3>
@@ -815,6 +869,16 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
         <div class="qprog" id="qProg" hidden>
           <div class="qbar"><i id="qBarFill"></i></div>
           <span class="note" id="qProgText"></span>
+        </div>
+        <div class="fbar tc-filter-bar" id="tcFilterBar" hidden>
+          <div class="chips" id="tcFilterChips">
+            <button class="xs chip on" data-tc-filter="all">全部</button>
+            <button class="xs chip" data-tc-filter="auto">可自动待办</button>
+            <button class="xs chip" data-tc-filter="done">已完成</button>
+            <button class="xs chip" data-tc-filter="manual">需手动</button>
+          </div>
+          <span class="grow"></span>
+          <span class="note" id="tcFilterNote"></span>
         </div>
         <div class="tc-empty" id="tcEmpty">
           <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -833,8 +897,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
     <section class="view" id="view-models" hidden>
       <div class="box">
         <header>
-          <h3>模型能力 <span class="hint">max_tokens bug已修复目前可以正常透传最大输出,但是官方返回的最大输出仅为参考，不保证完全正确
-          </span></h3>
+          <h3>模型目录 <span class="hint" title="max_tokens 已支持透传；官方返回的最大输出仅供参考，不保证完全准确">最大输出为官方参考值，实测上限单列标注</span></h3>
           <span class="grow"></span>
           <span class="note" id="mdNote">实时查询上游</span>
           <button class="xs" id="btnVerifyGlobal" title="用最小真实对话逐个验证国际域模型">验证国际模型</button>
@@ -882,7 +945,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
         </div>
         <div class="tbl-wrap">
         <table class="acc md">
-          <thead><tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th><th>默认档</th><th>支持的思考档位</th><th>上下文长度</th><th>最大输出</th></tr></thead>
+          <thead><tr><th>模型</th><th>积分倍率</th><th>默认档</th><th>支持的思考档位</th><th class="num">上下文长度</th><th class="num">最大输出</th><th>可用性</th></tr></thead>
           <tbody id="mdBody"></tbody>
         </table>
         </div>
@@ -891,29 +954,46 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 
     <!-- 积分构成 -->
     <section class="view" id="view-packages" hidden>
-      <div class="box">
-        <header>
-          <h3>积分到期分布</h3>
-          <span class="grow"></span>
-          <span class="note">按批次到期日聚合，颜色区分账号</span>
-        </header>
-        <div class="pad"><div id="pkExpiry"></div></div>
+      <div class="kpi-strip pk-kpis" id="pkKpis">
+        <div class="kpi-cell accent"><div class="kpi-label">全池可用积分</div><div class="kpi-val" id="pkTotalRemain">—</div><div class="kpi-foot" id="pkTotalFoot">汇总中…</div></div>
+        <div class="kpi-cell warn"><div class="kpi-label">14 天内到期积分</div><div class="kpi-val sm" id="pkExp14">—</div><div class="kpi-foot" id="pkExp14Foot">按自然到期日聚合</div></div>
+        <div class="kpi-cell"><div class="kpi-label">当前账号有效批次</div><div class="kpi-val" id="pkSelBatches">—</div><div class="kpi-foot" id="pkSelFoot">点击下方账号卡切换</div></div>
+        <div class="kpi-cell"><div class="kpi-label">积分包种类</div><div class="kpi-val sm" id="pkSrcCount">—</div><div class="kpi-foot">按产品包名称归并</div></div>
       </div>
 
-      <div class="box">
+      <div class="pk-top-grid">
+        <div class="box">
+          <header>
+            <h3>积分到期分布</h3>
+            <span class="grow"></span>
+            <span class="note">按批次到期日聚合，颜色区分账号</span>
+          </header>
+          <div class="pad"><div id="pkExpiry"></div></div>
+        </div>
+        <div class="box pk-compare-box">
+          <header>
+            <h3>选择账号 <span class="hint">点击卡片切换下方明细</span></h3>
+            <span class="grow"></span>
+            <span class="note" id="pkNote">—</span>
+            <button class="xs" id="btnPk">刷新</button>
+          </header>
+          <div class="pad pk-grid-wrap"><div class="pk-grid" id="pkSummary"></div></div>
+        </div>
+      </div>
+
+      <div class="box pk-detail-box">
         <header>
-          <h3>账号对比</h3>
+          <h3 id="pkDetailTitle">批次明细</h3>
           <span class="grow"></span>
-          <span class="note" id="pkNote">—</span>
+          <input type="search" id="pkPkgFilter" placeholder="按包名 / 来源筛选…" aria-label="筛选积分包名称" class="pk-pkg-q">
+          <select id="pkAccount" class="xs" aria-label="选择查看批次明细的账号"><option value="">全部账号</option></select>
           <select id="pkSort" class="xs" title="逐包明细的排序规则">
             <option value="end_asc" selected>按到期时间</option>
             <option value="size_desc">按面额大小</option>
           </select>
-          <button class="xs" id="btnPk">刷新</button>
         </header>
-        <div class="pad"><div class="pk-grid" id="pkSummary"></div></div>
+        <div id="pkDetail"></div>
       </div>
-      <div id="pkDetail"></div>
     </section>
 
     <!-- 用量 -->
@@ -1057,7 +1137,21 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
 
     <!-- 配置 -->
     <section class="view" id="view-config" hidden>
+      <div class="cfg-layout">
+        <nav class="cfg-nav" aria-label="配置分组">
+          <div class="cfg-nav-title">配置分组</div>
+          <button type="button" class="on" data-cfg-sec="service">服务与出口</button>
+          <button type="button" data-cfg-sec="schedule">定时任务</button>
+          <button type="button" data-cfg-sec="pool">账号池与流量</button>
+          <button type="button" data-cfg-sec="upstream">上游与高级</button>
+          <button type="button" data-cfg-sec="logging">日志与归档</button>
+          <div class="cfg-legend">
+            <span class="tag-live">热生效</span> 保存后立即应用<br>
+            <span class="tag-restart">需重启</span> 重启进程后生效
+          </div>
+        </nav>
       <form id="cfgForm">
+        <div data-cfg-panel="service">
         <div class="box">
           <header><h3>服务</h3><span class="grow"></span><span class="note" id="cfgPath"></span></header>
           <div class="pad">
@@ -1076,6 +1170,33 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           </div>
         </div>
 
+        <div class="box">
+          <header><h3>移动云出口</h3><span class="grow"></span><span class="note">OpenAI 兼容 · 同进程第二 listener</span></header>
+          <div class="pad">
+            <div class="grid2">
+              <div class="switch"><span class="lb">启用移动云出口</span>
+                <input type="checkbox" name="egress_enabled"></div>
+              <label class="fld"><span class="lb">监听地址</span>
+                <input name="egress_listen" placeholder=":7864">
+                <span class="hint">改动需重启进程</span></label>
+            </div>
+            <div class="grid2">
+              <label class="fld"><span class="lb">上游 Base URL</span>
+                <input name="egress_base_url" placeholder="https://zhenze-huhehaote.cmecloud.cn/tokenplan/v1">
+                <span class="hint">改动需重启进程</span></label>
+              <label class="fld"><span class="lb">上游 API Key</span>
+                <div class="inline"><input name="egress_api_key" id="cfgEgressKey" type="password" placeholder="留空 = 保持现有 Key" autocomplete="off">
+                <button type="button" class="xs" id="btnEgressEye">显示</button></div>
+                <span class="hint">静态 Bearer Key；保存后立即生效，无需重启</span></label>
+            </div>
+            <label class="fld"><span class="lb">响应头超时（秒）</span>
+              <input name="egress_header_timeout_seconds" type="number" min="1" placeholder="120">
+              <span class="hint">改动需重启进程</span></label>
+          </div>
+        </div>
+        </div>
+
+        <div data-cfg-panel="schedule" hidden>
         <div class="box">
           <header><h3>定时任务</h3></header>
           <div class="pad">
@@ -1132,11 +1253,11 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
               <label class="fld"><span class="lb">清扫间隔（分钟）</span>
                 <input name="task_sweep_minutes" type="number" min="1" placeholder="15"></label>
             </div>
-            <div class="hint">周期扫描全部账号，把「进度已达标但尚未领奖」的成长任务补领掉（不含自动动作的口令任务也能领），并顺带接受未接受的任务。只发 accept / claim 两条<b>幂等</b>请求，不跑任何对话或上报行为，开销可忽略。<br>用途：真实对话点亮的任务不在自动动作白名单里，成长队列与「一键完成」都不会去领它——积分因此卡在半路上不去（#174）。</div>
+            <details class="hint-detail"><summary>补领清扫说明（幂等 accept / claim，不跑对话）</summary><div class="hint">周期扫描全部账号，把「进度已达标但尚未领奖」的成长任务补领掉（不含自动动作的口令任务也能领），并顺带接受未接受的任务。只发 accept / claim 两条<b>幂等</b>请求，不跑任何对话或上报行为，开销可忽略。<br>用途：真实对话点亮的任务不在自动动作白名单里，成长队列与「一键完成」都不会去领它——积分因此卡在半路上不去（#174）。</div></details>
             <div class="hr"></div>
             <div class="switch"><span class="lb">保号任务覆盖已禁用账号</span>
               <input type="checkbox" name="include_disabled_in_tasks"></div>
-            <div class="hint">禁用只关选号：打开后已禁用的账号仍会签到 / 活跃上报 / 保活 / 刷新余额（依旧不参与选号）。适合「一次只放开一个账号、用禁用做流量开关」的轮换养号用法，默认关闭。<br>若只想让<b>单个</b>账号临时退出选号但保留保号，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</div>
+            <details class="hint-detail"><summary>保号覆盖规则说明</summary><div class="hint">禁用只关选号：打开后已禁用的账号仍会签到 / 活跃上报 / 保活 / 刷新余额（依旧不参与选号）。适合「一次只放开一个账号、用禁用做流量开关」的轮换养号用法，默认关闭。<br>若只想让<b>单个</b>账号临时退出选号但保留保号，直接用账号行的「<b>暂停选号</b>」按钮（账号级，无需打开本开关）。</div></details>
           </div>
         </div>
 
@@ -1217,7 +1338,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
               <input type="checkbox" name="prefer_expiring"></div>
           </div>
         </div>
+        </div>
 
+        <div data-cfg-panel="upstream" hidden>
         <div class="box">
           <header><h3>上游与高级</h3></header>
           <div class="pad">
@@ -1259,7 +1382,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
             <div class="hint" style="margin-top:10px">Upstash Redis 镜像、凭证目录与状态文件路径需手工编辑配置文件（判为重启项）。</div>
           </div>
         </div>
+        </div>
 
+        <div data-cfg-panel="logging" hidden>
         <div class="box">
           <header><h3>日志</h3></header>
           <div class="pad">
@@ -1270,18 +1395,28 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
             <div class="hint" style="margin-top:8px">归档开关、保留天数与容量上限（<code>logging.request_archive_*</code>）需手工编辑配置文件。</div>
           </div>
         </div>
+        </div>
 
         <div class="savebar">
+          <span class="cfg-dirty-dot" id="cfgDirtyDot" title="配置变更状态"></span>
+          <span class="cfg-dirty-text" id="cfgDirtyText">配置已同步</span>
           <span class="grow"></span>
           <span class="restart-note" id="cfgNote"></span>
           <button type="button" id="btnCfgReload">放弃修改</button>
           <button type="submit" class="primary" id="btnCfgSave">保存配置</button>
         </div>
       </form>
+      </div>
     </section>
 
     <!-- 日志 -->
     <section class="view" id="view-logs" hidden>
+      <div class="log-subtabs" id="logSubTabs" role="tablist" aria-label="日志子视图">
+        <button type="button" class="on" data-log-tab="requests" role="tab">请求记录</button>
+        <button type="button" data-log-tab="term" role="tab">系统日志</button>
+        <button type="button" data-log-tab="credits" role="tab">积分历史</button>
+      </div>
+      <div data-log-panel="requests">
       <div class="box">
         <header>
           <h3>请求记录 <span class="hint">调用来源：IP 取 X-Forwarded-For 首段，无代理头时回落 TCP 对端</span></h3>
@@ -1319,7 +1454,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           </table>
         </div>
       </div>
+      </div>
 
+      <div data-log-panel="term" hidden>
       <div class="box">
         <header>
           <h3>运行日志</h3>
@@ -1335,7 +1472,9 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
         </header>
         <pre id="logBox"></pre>
       </div>
+      </div>
 
+      <div data-log-panel="credits" hidden>
       <div class="box">
         <header>
           <h3>积分历史 <span class="hint">每次真实查到余额与上次比对，变动即留痕</span></h3>
@@ -1359,6 +1498,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
             <tbody id="creditBody"></tbody>
           </table>
         </div>
+      </div>
       </div>
     </section>
   </div>
@@ -1491,6 +1631,24 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
       <span class="grow"></span>
       <button id="btnRemarkClose">关闭</button>
       <button class="primary" id="btnRemarkSave">保存</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 同域恢复第 3 个参与选号账号：提示上限并选择替换对象 -->
+<div class="veil" id="resumeLimitVeil">
+  <div class="dlg" style="width:480px">
+    <header>
+      <h3>同域选号账号已达上限（2/2）</h3>
+      <div class="hint" id="resumeLimitHint"></div>
+    </header>
+    <div class="body">
+      <select id="resumeLimitSelect" style="width:100%"></select>
+    </div>
+    <footer>
+      <span class="grow"></span>
+      <button id="btnResumeLimitCancel">取消</button>
+      <button class="primary" id="btnResumeLimitOk">暂停所选并启用</button>
     </footer>
   </div>
 </div>

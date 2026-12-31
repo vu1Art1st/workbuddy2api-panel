@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 const (
@@ -238,12 +239,11 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "save auth: "+err.Error())
 		return
 	}
-	p.cfg.Pool.Add(a)
-	p.cfg.Pool.Revive(acct.UID) // 全新登录 = 人工恢复口径：清掉旧号遗留的禁用/冷却/熔断
+	// 登录完成即接管选号：同域其它已有账号全部置为暂停选号，本账号成为唯一恢复选号。
+	p.cfg.Pool.AddManagedAccount(a)
 
 	// 顺带签到 + 余额刷新（幂等；失败不影响登录结果，只体现在返回字段里）。
-	// realm 分支：CN 走 DailyCheckin；global 无 CN 签到体系，改为注册激活 + trial 领取
-	// （D4 门控同 scheduler：CN 任务端点对 global 不发起任何调用）。
+	// CN 与 global 个人账号都支持每日签到；global 先完成注册激活与 trial 领取。
 	checkinMsg := ""
 	remain := int64(-1)
 	total := int64(0)
@@ -262,6 +262,16 @@ func (p *Panel) loginPoll(w http.ResponseWriter, r *http.Request) {
 			log.Printf("panel: global trial uid=%s: %v", acct.UID, err)
 		} else if claimed {
 			log.Printf("panel: global trial uid=%s 已领", acct.UID)
+		}
+		if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
+			if upstream.IsAlreadyCheckin(err) {
+				p.cfg.Pool.NoteCheckinDone(acct.UID)
+			} else {
+				checkinMsg = joinMsg(checkinMsg, "签到失败: "+err.Error())
+				log.Printf("panel: global checkin uid=%s: %v", acct.UID, err)
+			}
+		} else {
+			p.cfg.Pool.NoteCheckinDone(acct.UID)
 		}
 	} else if !a.IsEnterprise() {
 		// 企业版跳过签到：上游 POST /v2/billing/meter/daily-checkin 对企业号

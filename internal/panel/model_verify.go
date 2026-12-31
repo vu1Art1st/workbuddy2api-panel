@@ -41,6 +41,13 @@ type modelVerifyAttempt struct {
 // 压进一个长 HTTP 响应，也能在页面上实时显示验证进度。探测会依次尝试当前健康的
 // global 账号，任一账号真实返回 2xx 流即判定可用。显式验证不使用模型锁过滤：
 // 用户重新验证的目的正是确认之前的锁是否仍成立。
+func (p *Panel) modelVerifyList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"results": p.verifyStore.snapshot(),
+	})
+}
+
 func (p *Panel) modelVerify(w http.ResponseWriter, r *http.Request) {
 	if p.cfg.Pool == nil || p.cfg.Upstream == nil {
 		writeErr(w, http.StatusServiceUnavailable, "模型验证未配置")
@@ -70,30 +77,41 @@ func (p *Panel) modelVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res := modelVerifyResult{
-		OK:       true,
-		Model:    fullModel,
-		TestedAt: time.Now().UTC().Format(time.RFC3339),
+	newRes := func() modelVerifyResult {
+		return modelVerifyResult{
+			OK:       true,
+			Model:    fullModel,
+			TestedAt: time.Now().UTC().Format(time.RFC3339),
+		}
 	}
-	uids := p.cfg.Pool.AvailableUIDsForRealm("global")
+	// 默认全暂停选号后，参与选号的健康账号可能为空；验证改用未禁用（含暂停）的 global 账号。
+	uids := p.cfg.Pool.ProbeUIDsForRealm("global")
 	if len(uids) == 0 {
+		// 没有可探测账号不是模型本身的验证结论：不覆盖服务端已保存的历史验证状态。
+		res := newRes()
 		res.Kind = "no_account"
-		res.Reason = "没有健康的 global 账号可执行验证"
+		res.Reason = "没有可执行验证的 global 账号（全部禁用或不存在）"
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
 
+	attempts := 0
+	var lastRes modelVerifyResult
+	hasFailure := false
 	for _, uid := range uids {
 		acct := p.cfg.Pool.AuthByUID(uid)
 		if acct == nil {
 			continue
 		}
-		res.Attempts++
+		attempts++
 		attempt := p.verifyGlobalModelOnce(r.Context(), acct, bareModel)
 		if attempt.status >= http.StatusOK && attempt.status < http.StatusMultipleChoices && attempt.err == nil {
 			p.cfg.Pool.BlockModelClear(uid, bareModel)
+			res := newRes()
+			res.Attempts = attempts
 			res.Available = true
 			res.Status = attempt.status
+			p.verifyStore.put(res)
 			writeJSON(w, http.StatusOK, res)
 			return
 		}
@@ -102,15 +120,32 @@ func (p *Panel) modelVerify(w http.ResponseWriter, r *http.Request) {
 		if kind == "denied" || kind == "missing" {
 			p.cfg.Pool.BlockModelBackoff(uid, bareModel, upstream.ModelBlockReasonFor(string(attempt.body)))
 		}
+		res := newRes()
 		res.Kind = kind
 		res.Status = attempt.status
 		res.Reason = reason
+		lastRes = res
+		hasFailure = true
 	}
 
-	if res.Attempts == 0 {
-		res.Kind = "no_account"
-		res.Reason = "global 账号凭证不可用"
+	if hasFailure {
+		lastRes.Attempts = attempts
+		// 暂时性失败（限流/上游错误/探测错误）不永久覆盖已验证「可用」的结论：
+		// 只有明确拒绝（denied/missing/unsupported）或原本非可用结论时才覆盖存储。
+		prev, hadPrev := p.verifyStore.snapshot()[fullModel]
+		persistable := lastRes.Kind == "denied" || lastRes.Kind == "missing" || lastRes.Kind == "unsupported" || !hadPrev || !prev.Available
+		if persistable {
+			p.verifyStore.put(lastRes)
+		}
+		writeJSON(w, http.StatusOK, lastRes)
+		return
 	}
+
+	// 走到这里只可能是全部账号凭证不可用：属于环境问题，不覆盖历史结论。
+	res := newRes()
+	res.Attempts = attempts
+	res.Kind = "no_account"
+	res.Reason = "global 账号凭证不可用"
 	writeJSON(w, http.StatusOK, res)
 }
 

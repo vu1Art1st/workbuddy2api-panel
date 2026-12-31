@@ -11,27 +11,29 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/upstream"
 )
 
 // cockpitAccount 映射 cockpit tools 导出格式的单个账号。
 type cockpitAccount struct {
-	ID            string `json:"id"`
-	Email         string `json:"email"`
-	UID           string `json:"uid"`
-	Nickname      string `json:"nickname"`
-	AccessToken   string `json:"access_token"`
-	RefreshToken  string `json:"refresh_token"`
-	TokenType     string `json:"token_type"`
-	ExpiresAt     int64  `json:"expires_at"`
-	Domain        string `json:"domain"`
-	DosageNotify  string `json:"dosage_notify_code"`
-	PaymentType   string `json:"payment_type"`
-	Status        string `json:"status"`
-	UsageUpdatedAt int64 `json:"usage_updated_at"`
-	LastCheckin   int64  `json:"last_checkin_time"`
-	CheckinStreak int    `json:"checkin_streak"`
-	CreatedAt     int64  `json:"created_at"`
-	LastUsed      int64  `json:"last_used"`
+	ID             string `json:"id"`
+	Email          string `json:"email"`
+	UID            string `json:"uid"`
+	Nickname       string `json:"nickname"`
+	AccessToken    string `json:"access_token"`
+	RefreshToken   string `json:"refresh_token"`
+	TokenType      string `json:"token_type"`
+	ExpiresAt      int64  `json:"expires_at"`
+	Domain         string `json:"domain"`
+	EnterpriseID   string `json:"enterprise_id"`
+	DosageNotify   string `json:"dosage_notify_code"`
+	PaymentType    string `json:"payment_type"`
+	Status         string `json:"status"`
+	UsageUpdatedAt int64  `json:"usage_updated_at"`
+	LastCheckin    int64  `json:"last_checkin_time"`
+	CheckinStreak  int    `json:"checkin_streak"`
+	CreatedAt      int64  `json:"created_at"`
+	LastUsed       int64  `json:"last_used"`
 }
 
 // importCockpit 接收 cockpit tools 导出的 JSON 文件，批量导入账号到池中。
@@ -107,8 +109,15 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt:    expiresAt,
 			Domain:       acc.Domain,
 			UID:          uid,
+			EnterpriseID: acc.EnterpriseID,
 			Nickname:     nickname,
 			FilePath:     filepath.Join(p.cfg.AuthDir, fmt.Sprintf("workbuddy-%s.json", uid)),
+		}
+		// cockpit 导出若无 enterprise_id，保留池内/旧凭证已有的企业标识，防重导入丢失企业身份。
+		if a.EnterpriseID == "" {
+			if prev := p.cfg.Pool.AuthByUID(uid); prev != nil {
+				a.EnterpriseID = prev.EnterpriseID
+			}
 		}
 
 		if realm == "global" {
@@ -127,10 +136,11 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		p.cfg.Pool.Add(a)
-		p.cfg.Pool.Revive(uid)
+		// 导入即接管选号：同域其它已有账号全部置为暂停选号，本账号成为唯一恢复选号。
+		p.cfg.Pool.AddManagedAccount(a)
 
 		// 顺带签到/激活（幂等；失败仅记日志，不阻断导入）。
+		// 国际版先完成注册激活与 trial 领取，再走同一每日签到接口。
 		if realm == "global" {
 			if activated, err := p.cfg.Upstream.GlobalCompleteRegistration(a); err != nil {
 				log.Printf("panel: import global 注册激活 uid=%s: %v", uid, err)
@@ -142,6 +152,15 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 			} else if claimed {
 				log.Printf("panel: import global trial uid=%s 已领", uid)
 			}
+			if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
+				if upstream.IsAlreadyCheckin(err) {
+					p.cfg.Pool.NoteCheckinDone(uid)
+				} else {
+					log.Printf("panel: import global checkin uid=%s: %v", uid, err)
+				}
+			} else {
+				p.cfg.Pool.NoteCheckinDone(uid)
+			}
 		} else {
 			if err := p.cfg.Upstream.DailyCheckin(a); err != nil {
 				log.Printf("panel: import checkin uid=%s: %v", uid, err)
@@ -149,6 +168,7 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		}
 		if rm, tt, err := p.cfg.Upstream.UserResource(a); err == nil {
 			p.cfg.Pool.ReenableIfCredits(uid, rm, tt)
+			// ReenableIfCredits 不会改 paused，但签到/额度流程结束后确保本账号仍是唯一恢复选号。
 		}
 
 		imported++
