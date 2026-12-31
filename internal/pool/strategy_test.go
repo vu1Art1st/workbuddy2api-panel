@@ -63,7 +63,9 @@ func TestRoundRobinAllAccountsAndIndependentCursors(t *testing.T) {
 	p.Revive("d")
 	wantPick(t, p, nil, "m", "cn", "g")
 	wantPick(t, p, nil, "m", "cn", "a")
-	wantPick(t, p, nil, "m", "cn", "b")
+	p.Resume("b")
+	// Revive 不再清 paused（b 仍暂停直到上方 Resume）；游标已推进到 b 之后，下一次选中 c。
+	wantPick(t, p, nil, "m", "cn", "c")
 }
 func TestSequentialExhaustTemporaryAndModelIsolation(t *testing.T) {
 	p := orderedPool(t, SequentialExhaust)
@@ -143,6 +145,9 @@ func TestOrderedPersistenceLocalAndSnapshot(t *testing.T) {
 			p := New(fp)
 			accounts := []*auth.Auth{{UID: "a"}, {UID: "b"}, {UID: "x", Domain: "workbuddy.ai"}, {UID: "y", Domain: "workbuddy.ai"}}
 			p.SyncToDir(accounts)
+			for _, uid := range []string{"a", "b", "x", "y"} {
+				p.Resume(uid) // SyncToDir 新号默认暂停；测试显式恢复（每域恰好 2 个，符合上限）
+			}
 			s := RegionStrategies{strategy, strategy}
 			p.SetScheduling(s, RegionAccountOrder{})
 			wantPick(t, p, nil, "m", "cn", "a")
@@ -152,6 +157,9 @@ func TestOrderedPersistenceLocalAndSnapshot(t *testing.T) {
 			q := New(fp)
 			defer q.Close()
 			q.SyncToDir(accounts)
+			for _, uid := range []string{"a", "b", "x", "y"} {
+				q.Resume(uid)
+			}
 			q.SetScheduling(s, RegionAccountOrder{})
 			want := "a"
 			gwant := "x"

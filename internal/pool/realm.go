@@ -52,6 +52,9 @@ func (p *Pool) ServableForModelRealm(model, realm string) int {
 		if !e.healthyForModel(now, model) {
 			continue
 		}
+		if !p.modelAccessOKLocked(e, model) {
+			continue
+		}
 		if p.inFlightFull(e) {
 			continue
 		}
@@ -81,6 +84,9 @@ func (p *Pool) WeightedAvailableUIDsForModelRealm(model, realm string) []string 
 			continue
 		}
 		if !e.healthyForModel(now, model) {
+			continue
+		}
+		if !p.modelAccessOKLocked(e, model) {
 			continue
 		}
 		if p.inFlightFull(e) {
@@ -117,6 +123,9 @@ func (p *Pool) AvailableUIDsForModelRealm(model, realm string) []string {
 			continue
 		}
 		if !e.healthyForModel(now, model) {
+			continue
+		}
+		if !p.modelAccessOKLocked(e, model) {
 			continue
 		}
 		if p.inFlightFull(e) {

@@ -51,6 +51,7 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 	if reqModel != "" {
 		healthyOf = func(e *entry) bool { return realmOK(e) && e.healthyForModel(now, reqModel) }
 	}
+	accessOf := func(e *entry) bool { return p.modelAccessOKLocked(e, reqModel) }
 	// floorBlocked 积分保底拦截判定（实现在 floorBlockedForRealmModel，与粘性路径共用）：
 	// 触底 + 收费（本地实测台账 或 上游目录倍率）即拦；免费/未知倍率不受限。
 	floorBlocked := func(e *entry) bool { return p.floorBlockedForRealmModel(e, reqModel, realm, now) }
@@ -65,6 +66,9 @@ func (p *Pool) pick(tried map[string]bool, reqModel, realm string) *auth.Auth {
 		e.pruneExpiredModelCosts(now)
 		if !healthyOf(e) {
 			continue
+		}
+		if !accessOf(e) {
+			continue // 企业/个人版模型目录差异：该账号分组未配置此模型
 		}
 		if floorBlocked(e) {
 			continue // 积分保底：触底号不接实测收费模型（tier 0/1 不受限）
@@ -323,6 +327,9 @@ func (p *Pool) pickEarliestExpiryLocked(tried map[string]bool, now time.Time, re
 		}
 		if e.disabled || e.paused {
 			continue // 禁用/暂停选号的账号永不参与兜底
+		}
+		if !p.modelAccessOKLocked(e, model) {
+			continue // 模型未在该账号（企业版/个人版）目录内配置
 		}
 		if e.coolKind == CoolHard && !e.until.IsZero() && now.Before(e.until) {
 			continue // 余额耗尽号（处于有效 hard 冷却期）不参与兜底：等签到恢复，调了必 402

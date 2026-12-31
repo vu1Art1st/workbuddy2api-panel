@@ -1999,19 +1999,26 @@ func TestDisableClearsPaused(t *testing.T) {
 	}
 }
 
-// TestReviveClearsPaused 运维「解冻」是全清：paused 一并解除。
-func TestReviveClearsPaused(t *testing.T) {
+// TestReviveKeepsPaused 运维「解冻」只清禁用/冷却/熔断，保留 paused：
+// 防止点「解冻」绕过同域最多 2 个活跃选号账号的限制；恢复选号须显式 Resume。
+func TestReviveKeepsPaused(t *testing.T) {
 	p := New("")
 	p.Add(&auth.Auth{UID: "u1"})
 	p.Pause("u1")
 	if !p.Revive("u1") {
 		t.Fatal("Revive 应返回 true")
 	}
-	if st, _ := p.Status("u1"); st.Paused {
-		t.Errorf("Revive 应清 paused: %+v", st)
+	if st, _ := p.Status("u1"); !st.Paused {
+		t.Errorf("Revive 不应解除 paused（防绕过活跃配额）: %+v", st)
+	}
+	if got := p.Pick(); got != nil {
+		t.Errorf("Revive 后仍处于暂停态不应可选, got %+v", got)
+	}
+	if !p.Resume("u1") {
+		t.Fatal("Resume 应成功恢复选号")
 	}
 	if got := p.Pick(); got == nil || got.UID != "u1" {
-		t.Errorf("Revive 后应可选, got %+v", got)
+		t.Errorf("Resume 后应可选, got %+v", got)
 	}
 }
 

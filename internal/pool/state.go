@@ -72,7 +72,9 @@ func (p *Pool) ReviveDisabled(uid string) {
 
 // Revive 运维口径的"无条件恢复"：清禁用、冷却（含软退避计数）与熔断运行态。
 // 与 ReviveDisabled（只清禁用）和 ReenableIfCredits（只清冷却、不动熔断）的区别：
-// 本方法清除全部惩罚状态，供管理面板"解冻"按钮使用——人工判断该号可用时一键恢复。
+// 本方法清除全部惩罚状态，供管理面板"解冻"按钮使用。
+// 注意：**不**解除 paused——防止点「解冻」绕过同域最多 2 个参与选号账号的上限；
+// 恢复参与选号须显式调用 Resume（内部强制配额校验）。
 // uid 不存在返回 false（供调用方区分"账号不存在"与"已复活"）。
 func (p *Pool) Revive(uid string) bool {
 	p.mu.Lock()
@@ -81,19 +83,22 @@ func (p *Pool) Revive(uid string) bool {
 	if !ok {
 		return false
 	}
+	p.reviveLocked(e)
+	p.dirty.Store(true)
+	return true
+}
+
+func (p *Pool) reviveLocked(e *entry) {
 	e.disabled = false
-	e.paused = false // 解冻是全清：暂停选号一并解除
 	e.until = time.Time{}
 	e.coolKind = 0
 	e.reason = ""
 	e.softStreak = 0
-	e.modelCooldowns = nil // 模型级限流豁免随冷却一并清（防泄漏到后续账号级限流）
+	e.modelCooldowns = nil
 	e.sessionDeadFails = 0
 	e.fails = 0
 	e.retryCount = 0
 	e.breakerUntil = time.Time{}
-	p.dirty.Store(true)
-	return true
 }
 
 // Pause 暂停选号：账号退出选号候选，但**照常参与**签到 / 活跃上报 / 保活 / 余额刷新。
@@ -108,19 +113,106 @@ func (p *Pool) Pause(uid string) bool {
 		return false
 	}
 	p.pauseLocked(e)
+	p.saveLocked()
 	return true
 }
 
 // Resume 解除暂停选号（幂等，对未暂停账号为空操作）。uid 不存在返回 false。
+// 同域（cn/global，企业版算在 cn）最多允许 2 个账号参与选号：超限返回 ErrDomainActiveLimit。
 func (p *Pool) Resume(uid string) bool {
+	ok, err := p.ResumeChecked(uid)
+	return ok && err == nil
+}
+
+// ResumeChecked 同 Resume，但把「uid 不存在」与「同域活跃上限已满」分开返回。
+// 仅当目标账号当前确实处于 paused 且解除后同域活跃数将超过上限时才拒绝。
+func (p *Pool) ResumeChecked(uid string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e, ok := p.byUID[uid]
 	if !ok {
-		return false
+		return false, nil
+	}
+	if e.paused {
+		active := p.activeUidsForRealmLocked(e.a.Realm(), uid)
+		if len(active) >= maxActivePerRealm {
+			return false, &ErrDomainActiveLimit{
+				Realm: e.a.Realm(), Active: len(active), Limit: maxActivePerRealm,
+			}
+		}
 	}
 	p.resumeLocked(e)
-	return true
+	p.saveLocked()
+	return true, nil
+}
+
+// ResumeWithReplace 原子执行「暂停同域指定账号 replaceUID（可空）+ 恢复 uid」，
+// 供面板在用户确认后替换第 3 个活跃号使用。
+func (p *Pool) ResumeWithReplace(uid, replaceUID string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false, nil
+	}
+	realm := e.a.Realm()
+	if replaceUID != "" && replaceUID != uid {
+		if re, rok := p.byUID[replaceUID]; rok && re.a.Realm() == realm {
+			p.pauseLocked(re)
+		}
+	}
+	if e.paused {
+		active := p.activeUidsForRealmLocked(realm, uid)
+		if len(active) >= maxActivePerRealm {
+			return false, &ErrDomainActiveLimit{
+				Realm: realm, Active: len(active), Limit: maxActivePerRealm,
+			}
+		}
+	}
+	p.resumeLocked(e)
+	p.saveLocked()
+	return true, nil
+}
+
+// ActiveUidsForRealm 返回当前参与选号（未禁用且未暂停）的账号 UID 列表（排序稳定）。
+func (p *Pool) ActiveUidsForRealm(realm string) []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.activeUidsForRealmLocked(realm, "")
+}
+
+// UIDListForRealmUnpausedOrAll 返回某域可用于目录探测/模型验证的 UID 列表：
+// 只排除 disabled，不排除 paused（默认全暂停时模型验证与拉模型目录仍可用）。
+// 排序按健康优先（无冷却/熔断在前）再按 UID，供验证/目录探测依次尝试。
+func (p *Pool) ProbeUIDsForRealm(realm string) []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	now := time.Now()
+	type cand struct {
+		uid     string
+		healthy bool
+	}
+	list := make([]cand, 0, len(p.byUID))
+	for uid, e := range p.byUID {
+		if e.disabled {
+			continue
+		}
+		if realm != "" && e.a.Realm() != realm {
+			continue
+		}
+		list = append(list, cand{uid: uid, healthy: e.healthy(now)})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].healthy != list[j].healthy {
+			return list[i].healthy
+		}
+		return list[i].uid < list[j].uid
+	})
+	uids := make([]string, 0, len(list))
+	for _, c := range list {
+		uids = append(uids, c.uid)
+	}
+	return uids
 }
 
 // reviveCoolingLocked 只解冻余额耗尽冷却（CoolHard 的 until/coolKind/reason）并更新
@@ -203,7 +295,7 @@ func (p *Pool) NoteSuccess(uid string) {
 // credits 签到外回写：credit 是本次请求的**消耗量**，不是剩余余额。顺手扣减
 // credits 与到期快照，让选号余额因子随消耗实时收敛——旧口径只在签到
 // （每天 09:00/21:00 两次）刷新，两次签到之间（最长 12h）高消耗号持续高权重直到
-// 打空撞 402；global 账号不签到，credits 曾是终身冻结。签到仍定期覆盖
+// 打空撞 402；global 账号也曾因跳过签到而让 credits 长期不更新。签到仍定期覆盖
 // （ReenableIfCredits/SetCreditsDetailed 以 authoritative 余额重置），扣减只是
 // 两次签到之间的内插估计；credit=0（免费请求）不动余额。
 func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
@@ -407,6 +499,9 @@ func (p *Pool) AvailableUIDsForModel(model string) []string {
 		if !e.healthyForModel(now, model) {
 			continue
 		}
+		if !p.modelAccessOKLocked(e, model) {
+			continue
+		}
 		if p.inFlightFull(e) {
 			continue
 		}
@@ -429,6 +524,9 @@ func (p *Pool) PickByUIDForModel(uid, model string) *auth.Auth {
 	}
 	now := time.Now()
 	if !e.healthyForModel(now, model) {
+		return nil
+	}
+	if !p.modelAccessOKLocked(e, model) {
 		return nil
 	}
 	// 积分保底（粘性路径）：与 pick 的 floorBlocked 同判据——触底 + 收费即拦
@@ -603,23 +701,23 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		// 拷贝一份：List 返回后 JSON 序列化在锁外进行，不能与 NoteModelCost 的
 		// 原地扣减共享底层数组（数据竞争）。
 		CreditsExpiryBuckets: append([]ExpiryBucket(nil), e.expiryBuckets...),
-		Cooling:                  now.Before(e.until) || now.Before(e.breakerUntil),
-		Disabled:                 e.disabled,
-		Paused:                   e.paused,
-		SuccessCount:             e.successCount,
-		ErrTotal:                 e.errTotal,
-		CheckinDone:              e.lastCheckinDay == now.Format("2006-01-02"),
-		TokenUsage:               e.tokenUsage,
-		LastSuccessTime:          e.lastSuccess,
-		LastErrTime:              e.lastErr,
-		Until:                    e.until,
-		SoftStreak:               e.softStreak,
-		ModelCosts:               p.modelCostsStatusLocked(e, now),
-		ConsecutiveFails:         e.consecutiveFails,
-		DegradeUntil:             e.degradeUntil,
-		InFlight:                 int(e.inFlight.Load()),
-		BreakerFails:             e.fails,
-		BreakerUntil:             e.breakerUntil,
+		Cooling:              now.Before(e.until) || now.Before(e.breakerUntil),
+		Disabled:             e.disabled,
+		Paused:               e.paused,
+		SuccessCount:         e.successCount,
+		ErrTotal:             e.errTotal,
+		CheckinDone:          e.lastCheckinDay == now.Format("2006-01-02"),
+		TokenUsage:           e.tokenUsage,
+		LastSuccessTime:      e.lastSuccess,
+		LastErrTime:          e.lastErr,
+		Until:                e.until,
+		SoftStreak:           e.softStreak,
+		ModelCosts:           p.modelCostsStatusLocked(e, now),
+		ConsecutiveFails:     e.consecutiveFails,
+		DegradeUntil:         e.degradeUntil,
+		InFlight:             int(e.inFlight.Load()),
+		BreakerFails:         e.fails,
+		BreakerUntil:         e.breakerUntil,
 	}
 	// reason 仅在冷却/禁用中透出（issue #171）：软冷却按 until 到期恢复，
 	// 但 until/coolKind/reason 字段按设计不主动清理（NoteSuccess 注释：

@@ -127,6 +127,13 @@ func (p *Pool) load() {
 		return
 	}
 	p.applyAccountsLocked(sf.Accounts)
+	// 首次升级到默认暂停版本：全池默认置为暂停选号，避免存量多号并发触发上游同域在线限制。
+	if !sf.PauseDefaultV1 {
+		for _, e := range p.byUID {
+			e.paused = true
+		}
+		p.dirty.Store(true)
+	}
 	p.restoreSchedulingLocked(sf.Scheduling)
 }
 
@@ -294,6 +301,8 @@ func (p *Pool) notePersistFail(err error) {
 func (p *Pool) stateOverviewLocked() stateFile {
 	now := time.Now()
 	sf := stateFile{Accounts: map[string]stateAccount{}, Scheduling: p.scheduling}
+	// 启动或加载后持续写入迁移完成标记，下次重启不再强制覆盖用户的恢复操作。
+	sf.PauseDefaultV1 = true
 	for uid, e := range p.byUID {
 		s := stateAccount{
 			Credits:                  e.credits,

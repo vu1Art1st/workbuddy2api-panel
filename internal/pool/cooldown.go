@@ -348,7 +348,7 @@ func (p *Pool) BlockModelBackoff(uid, model, reason string) {
 	p.dirty.Store(true)
 }
 
-// BlockModelClear 清除 (账号, 模型) 的确定性模型拒绝负缓存（11102/11158；该模型
+// BlockModelClear 清除 (账号, 模型) 的确定性模型拒绝负缓存（11102/11158/11136；该模型
 // 实测又通了）。半开探测或正常请求对该模型成功后调用（handler 成功路径）。只清
 // 这两类条目、不碰 6004 独立冷却表——6004 有自身上游重置墙钟语义，成功不该抹掉。
 func (p *Pool) BlockModelClear(uid, model string) {
@@ -362,7 +362,7 @@ func (p *Pool) BlockModelClear(uid, model string) {
 		return
 	}
 	mc, exists := e.modelCooldowns[model]
-	if !exists || (!strings.HasPrefix(mc.Reason, "11102") && !strings.HasPrefix(mc.Reason, "11158")) {
+	if !exists || (!strings.HasPrefix(mc.Reason, "11102") && !strings.HasPrefix(mc.Reason, "11158") && !strings.HasPrefix(mc.Reason, "11136")) {
 		return
 	}
 	delete(e.modelCooldowns, model)

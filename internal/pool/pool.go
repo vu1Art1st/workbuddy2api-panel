@@ -3,6 +3,8 @@
 package pool
 
 import (
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +56,11 @@ type Pool struct {
 	// 循环依赖与分层破坏），nil 时倍率兜底不生效（退化为仅本地台账判定）。
 	// 仅在持 p.mu 时由 floorBlockedForModel 调用；回调不得反向调用 Pool 方法。
 	modelRateOf func(realm, model string) string
+	// modelAccess 账号模型目录支持判定（区分同域下企业版/个人版模型配置差异）：
+	// 返回 false 表示已知该账号分组未配置 reqModel，选号直接跳过（不发必败请求、
+	// 不触发 11136/连败降权）。nil = 不启用（默认零回归）。仅在持 p.mu 时调用，
+	// 实现方必须只做内存查询，不得反向调用 Pool 方法或发起同步网络请求。
+	modelAccess func(a *auth.Auth, model string) bool
 	// 加权路由的闲置补偿调优（SetWeights 注入；默认值见 defaultIdle*）。
 	idleWeightPerHour float64
 	idleWeightMax     float64
@@ -261,6 +268,21 @@ func (p *Pool) SetModelRateOf(fn func(realm, model string) string) {
 	p.modelRateOf = fn
 }
 
+// SetModelAccess 注入企业/个人版模型目录支持判定（main 用 upstream.ModelAccessCatalog 装配）。
+func (p *Pool) SetModelAccess(fn func(a *auth.Auth, model string) bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.modelAccess = fn
+}
+
+// modelAccessOKLocked 判断该账号是否支持指定模型目录；model 为空或未注入判定器时恒 true。
+func (p *Pool) modelAccessOKLocked(e *entry, model string) bool {
+	if model == "" || p.modelAccess == nil {
+		return true
+	}
+	return p.modelAccess(e.a, model)
+}
+
 // SetMaxInFlight 注入单账号最大在途请求数；0 = 不限。负值保留原值。
 func (p *Pool) SetMaxInFlight(n int) {
 	p.mu.Lock()
@@ -362,7 +384,7 @@ func (p *Pool) Add(a *auth.Auth) {
 	p.upsertLocked(a)
 }
 
-// SyncToDir 用最新扫描结果对齐池：新账号加入、消失的账号剔除（状态保留）。
+// SyncToDir 用最新扫描结果对齐池：新账号加入（默认暂停选号）、消失的账号剔除（状态保留）。
 // 剔除结果持久化回 state.json，避免已删账号在下次启动时被 load() 复活。
 func (p *Pool) SyncToDir(auths []*auth.Auth) {
 	p.mu.Lock()
@@ -370,7 +392,13 @@ func (p *Pool) SyncToDir(auths []*auth.Auth) {
 	seen := make(map[string]bool, len(auths))
 	for _, a := range auths {
 		seen[a.UID] = true
-		p.upsertLocked(a)
+		if _, exists := p.byUID[a.UID]; !exists {
+			// 新出现的账号默认暂停选号，须人工恢复（受单域最多 2 个活跃号约束）。
+			p.byUID[a.UID] = &entry{a: a, paused: true}
+			p.dirty.Store(true)
+		} else {
+			p.upsertLocked(a)
+		}
 	}
 	changed := false
 	for uid := range p.byUID {
@@ -379,9 +407,59 @@ func (p *Pool) SyncToDir(auths []*auth.Auth) {
 			changed = true
 		}
 	}
-	if changed {
+	if p.dirty.Load() || changed {
 		p.saveLocked()
 	}
+}
+
+// ErrDomainActiveLimit 同域已启动（参与选号）账号数达到上限。
+type ErrDomainActiveLimit struct {
+	Realm  string
+	Active int
+	Limit  int
+}
+
+func (e *ErrDomainActiveLimit) Error() string {
+	return "realm " + e.Realm + " active account limit reached (" +
+		strconv.Itoa(e.Active) + "/" + strconv.Itoa(e.Limit) + ")"
+}
+
+// maxActivePerRealm 同一 Realm（cn/global，企业版算在 cn 内）允许同时参与选号的上限。
+const maxActivePerRealm = 2
+
+func (p *Pool) activeUidsForRealmLocked(realm string, excludeUID string) []string {
+	uids := make([]string, 0, maxActivePerRealm)
+	for uid, e := range p.byUID {
+		if uid == excludeUID || e.disabled || e.paused {
+			continue
+		}
+		if e.a.Realm() == realm {
+			uids = append(uids, uid)
+		}
+	}
+	sort.Strings(uids)
+	return uids
+}
+
+// AddManagedAccount 面板导入/扫码登录专用入池：
+// 把同域现有未禁用账号全部置为暂停选号，新加入/重登的账号成为该域唯一恢复选号的账号
+// （若该域原活跃号不足 2 个，不挤占其他域；同域其余未禁用账号一律暂停）。
+func (p *Pool) AddManagedAccount(a *auth.Auth) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	realm := a.Realm()
+	for uid, e := range p.byUID {
+		if uid != a.UID && e.a.Realm() == realm {
+			p.pauseLocked(e)
+		}
+	}
+	p.upsertLocked(a)
+	if e, ok := p.byUID[a.UID]; ok {
+		p.reviveLocked(e)
+		p.resumeLocked(e)
+	}
+	p.dirty.Store(true)
+	p.saveLocked()
 }
 
 // Remove 从池中移除账号并立即落盘（管理面板用）。返回被移除账号的凭证
