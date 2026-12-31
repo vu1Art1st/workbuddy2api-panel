@@ -859,3 +859,50 @@ func TestServerReadTimeout(t *testing.T) {
 		t.Error("unparsable read_timeout should fail fast")
 	}
 }
+
+// TestEgressConfig 通用 OpenAI 出口（同进程第二 listener）的默认值与校验。
+func TestEgressConfig(t *testing.T) {
+	c := Default()
+	if c.Egress.Enabled {
+		t.Fatal("egress should be disabled by default")
+	}
+	if c.Egress.Listen != ":7864" || c.Egress.APIKeyEnv != "WB2A_EGRESS_API_KEY" {
+		t.Fatalf("egress defaults = %+v", c.Egress)
+	}
+
+	c, err := ParseConfig([]byte(`{
+		"egress": {
+			"enabled": true,
+			"base_url": "https://zhenze-huhehaote.cmecloud.cn/tokenplan/v1/",
+			"api_key": "mobile-key"
+		}
+	}`))
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if !c.Egress.Enabled || c.Egress.BaseURL != "https://zhenze-huhehaote.cmecloud.cn/tokenplan/v1" {
+		t.Fatalf("egress = %+v", c.Egress)
+	}
+	if c.Egress.Listen != ":7864" || c.Egress.HeaderTimeoutSeconds != 120 {
+		t.Fatalf("egress normalized = %+v", c.Egress)
+	}
+
+	if _, err := ParseConfig([]byte(`{"egress":{"enabled":true}}`)); err == nil {
+		t.Fatal("enabled egress without base_url should fail")
+	}
+	if _, err := ParseConfig([]byte(`{"egress":{"enabled":true,"base_url":"ftp://example.com"}}`)); err == nil {
+		t.Fatal("non-http egress base_url should fail")
+	}
+	if _, err := ParseConfig([]byte(`{"listen":":7864","egress":{"enabled":true,"base_url":"https://example.com/v1"}}`)); err == nil {
+		t.Fatal("egress listen equal to main listen should fail")
+	}
+
+	t.Setenv("WB2A_EGRESS_API_KEY", "env-mobile-key")
+	c2, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.Egress.APIKey != "env-mobile-key" {
+		t.Fatalf("env egress api_key = %q", c2.Egress.APIKey)
+	}
+}

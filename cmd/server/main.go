@@ -19,6 +19,7 @@ import (
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/egress"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panel"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
@@ -290,6 +291,7 @@ func run() error {
 		SanitizeFingerprints: cfg.Features.SanitizeBlacklistFingerprints,
 		RecordClientInfo:     cfg.Logging.RequestClientInfo,
 		HiddenModels:         livecfg.NormalizeHiddenModels(cfg.Models.Hidden),
+		EgressAPIKey:         cfg.Egress.APIKey,
 	})
 	// 用量记录器：与 state 文件同目录，随 state_file 配置一起搬移。
 	// datapath 由 state 文件路径推出，避免再加一个配置项。
@@ -327,6 +329,10 @@ func run() error {
 		return credithist.RealmUnknown
 	})
 	up.SetCreditObserver(creditHist.Observe)
+	// 企业版 / 个人版模型目录差异：选号时直接跳过未在该账号分组配置的模型，
+	// 避免企业号（如 knvqaqis7j4m）因个人版模型未配置而反复撞 400 code=11136。
+	accessCatalog := upstream.NewModelAccessCatalog(up.FetchModels)
+	p.SetModelAccess(accessCatalog.Supports)
 	log.Printf("[credithist] 积分历史已启用: %s", stateSibling(cfg.StateFile, "credit-history.json"))
 
 	pn := panel.New(panel.Config{
@@ -386,6 +392,26 @@ func run() error {
 		ModelsHidden: cfg.Models.Hidden,
 	})
 
+	var egressHandler *egress.Handler
+	if cfg.Egress.Enabled {
+		if cfg.Egress.APIKey == "" {
+			return fmt.Errorf("egress.api_key 为空：请配置 egress.api_key 或环境变量 %s", cfg.Egress.APIKeyEnv)
+		}
+		egressHandler, err = egress.New(egress.Config{
+			BaseURL:          cfg.Egress.BaseURL,
+			UpstreamAPIKey:   cfg.Egress.APIKey,
+			APIKey:           cfg.APIKey,
+			Live:             live,
+			RequestLog:       requestLog,
+			Usage:            rec,
+			RecordClientInfo: cfg.Logging.RequestClientInfo,
+			HeaderTimeout:    time.Duration(cfg.Egress.HeaderTimeoutSeconds) * time.Second,
+		})
+		if err != nil {
+			return fmt.Errorf("egress: %w", err)
+		}
+	}
+
 	baseCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithCancel(baseCtx)
@@ -422,6 +448,39 @@ func run() error {
 		return fmt.Errorf("listen %s: %w", cfg.Listen, err)
 	}
 
+	var egressSrv *http.Server
+	var egressDone chan struct{}
+	var egressServeErr error
+	if egressHandler != nil {
+		egressListener, lerr := net.Listen("tcp", cfg.Egress.Listen)
+		if lerr != nil {
+			_ = listener.Close()
+			return fmt.Errorf("listen egress %s: %w", cfg.Egress.Listen, lerr)
+		}
+		egressSrv = &http.Server{
+			Addr:              cfg.Egress.Listen,
+			Handler:           egressHandler,
+			ReadHeaderTimeout: 30 * time.Second,
+			ReadTimeout:       cfg.ServerReadTimeoutDur,
+			IdleTimeout:       120 * time.Second,
+		}
+		egressDone = make(chan struct{})
+		go func() {
+			egressServeErr = egressSrv.Serve(egressListener)
+			if errors.Is(egressServeErr, http.ErrServerClosed) {
+				egressServeErr = nil
+			}
+			close(egressDone)
+		}()
+		go func() {
+			select {
+			case <-ctx.Done():
+			case <-egressDone:
+				cancel()
+			}
+		}()
+	}
+
 	var serveErr error
 	serveDone := make(chan struct{})
 	go func() {
@@ -440,6 +499,9 @@ func run() error {
 	}()
 
 	log.Printf("workbuddy2api listening on %s (api_key=%v)，管理面板 http://127.0.0.1%s/panel/", cfg.Listen, cfg.APIKey != "", panelListenPath(cfg.Listen))
+	if egressHandler != nil {
+		log.Printf("openai egress listening on %s -> %s", cfg.Egress.Listen, cfg.Egress.BaseURL)
+	}
 	desktopErr := runDesktop(ctx, func() {
 		if err := openPanelInBrowser(panelURL(cfg.Listen)); err != nil {
 			log.Printf("打开管理面板失败: %v", err)
@@ -449,13 +511,22 @@ func run() error {
 	p.Flush() // 托盘退出/信号触发：先落盘再做优雅停机
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = srv.Shutdown(shutdownCtx)
+	if egressSrv != nil {
+		_ = egressSrv.Shutdown(shutdownCtx)
+	}
 	shutdownCancel()
 	<-serveDone
+	if egressDone != nil {
+		<-egressDone
+	}
 	if desktopErr != nil {
 		return desktopErr
 	}
 	if serveErr != nil {
 		return fmt.Errorf("http: %w", serveErr)
+	}
+	if egressServeErr != nil {
+		return fmt.Errorf("egress http: %w", egressServeErr)
 	}
 	log.Printf("bye")
 	return nil
@@ -585,12 +656,17 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	}
 
 	// 4) 热应用：能立即生效的字段全部应用，并列出仍需重启的字段。
+	egressKey := newCfg.Egress.APIKey
+	if egressKey == "" {
+		egressKey = live.Load().EgressAPIKey
+	}
 	live.Store(livecfg.Snapshot{
 		APIKey:               newCfg.APIKey,
 		SoftCooldown:         newCfg.SoftRateDur,
 		SanitizeFingerprints: newCfg.Features.SanitizeBlacklistFingerprints,
 		RecordClientInfo:     newCfg.Logging.RequestClientInfo,
 		HiddenModels:         livecfg.NormalizeHiddenModels(newCfg.Models.Hidden),
+		EgressAPIKey:         egressKey,
 	})
 	up.SanitizeFingerprints.Store(newCfg.Features.SanitizeBlacklistFingerprints)
 	p.SetBreaker(newCfg.Pool.BreakerThreshold, newCfg.BreakerCooldownDur, newCfg.BreakerCooldownMaxD)
@@ -648,6 +724,7 @@ func restartRequiredFields(c *Config) []string {
 	out = append(out, "upstream.user_agent")
 	// cn.chat_base 同样只在装配期写进 up.ChatBaseCN（请求路径并发读取，不做热改）。
 	out = append(out, "cn.chat_base")
+	out = append(out, "egress.enabled", "egress.listen", "egress.base_url")
 	if c.Upstash.URL != "" || c.Upstash.Token != "" {
 		out = append(out, "upstash")
 	}

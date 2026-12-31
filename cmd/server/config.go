@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -140,6 +141,19 @@ type Config struct {
 		// 该域海外出口可达，/v2/chat/completions、/v3/config 与模型目录路径同构。
 		ChatBase string `json:"chat_base"`
 	} `json:"cn"`
+
+	// Egress 通用 OpenAI 兼容出口（同进程第二 listener）。
+	// 与 WorkBuddy 账号池完全解耦：只做协议透传和用量提取，入站复用网关
+	// api_key，出站使用这里的静态 Bearer Key。请求写入同一个 reqlog 归档，
+	// Token Monitor 的 wb2api UA 源可原样采集。
+	Egress struct {
+		Enabled              bool   `json:"enabled"`
+		Listen               string `json:"listen"`
+		BaseURL              string `json:"base_url"`
+		APIKey               string `json:"api_key"`
+		APIKeyEnv            string `json:"api_key_env"`
+		HeaderTimeoutSeconds int    `json:"header_timeout_seconds"`
+	} `json:"egress"`
 
 	Upstream struct {
 		// TimeoutSeconds 短 RPC（refresh/checkin/balance/FetchModels）总时长上限，默认 120。
@@ -309,6 +323,10 @@ func Default() *Config {
 	// Global.Enabled 缺省 true（纯 CN 行为不变：CN 账号恒判 cn，global base 不被使用）；
 	// ChatBase/BillingBase 缺省空（回落内置默认）。
 	c.Global.Enabled = true
+	c.Egress.Enabled = false
+	c.Egress.Listen = ":7864"
+	c.Egress.APIKeyEnv = "WB2A_EGRESS_API_KEY"
+	c.Egress.HeaderTimeoutSeconds = 120
 	c.Features.SanitizeBlacklistFingerprints = true
 	c.Prompt.Mode = "passthrough" // 缺省 passthrough：透传客户端原始 system（对齐上游；custom 由用户显式选择）
 	c.Pool.Strategy = pool.RegionStrategies{Domestic: pool.WeightedRandom, International: pool.WeightedRandom}
@@ -491,6 +509,25 @@ func applyEnv(c *Config) {
 	if v := os.Getenv("WB2A_DNS"); v != "" {
 		c.DNSServers = splitCSV(v)
 	}
+	if v := os.Getenv("WB2A_EGRESS_ENABLED"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.Egress.Enabled = b
+		}
+	}
+	if v := os.Getenv("WB2A_EGRESS_LISTEN"); v != "" {
+		c.Egress.Listen = v
+	}
+	if v := os.Getenv("WB2A_EGRESS_BASE_URL"); v != "" {
+		c.Egress.BaseURL = v
+	}
+	if v := os.Getenv("WB2A_EGRESS_API_KEY"); v != "" {
+		c.Egress.APIKey = v
+	}
+	if c.Egress.APIKey == "" && c.Egress.APIKeyEnv != "" {
+		if v := os.Getenv(c.Egress.APIKeyEnv); v != "" {
+			c.Egress.APIKey = v
+		}
+	}
 }
 
 func (c *Config) normalize() error {
@@ -608,6 +645,31 @@ func (c *Config) normalize() error {
 	}
 	if !strings.HasPrefix(c.Listen, ":") && !strings.Contains(c.Listen, ":") {
 		c.Listen = ":" + c.Listen
+	}
+	if c.Egress.Listen == "" {
+		c.Egress.Listen = ":7864"
+	}
+	if !strings.HasPrefix(c.Egress.Listen, ":") && !strings.Contains(c.Egress.Listen, ":") {
+		c.Egress.Listen = ":" + c.Egress.Listen
+	}
+	if c.Egress.HeaderTimeoutSeconds <= 0 {
+		c.Egress.HeaderTimeoutSeconds = 120
+	}
+	c.Egress.BaseURL = strings.TrimRight(strings.TrimSpace(c.Egress.BaseURL), "/")
+	if c.Egress.Enabled {
+		if c.Egress.BaseURL == "" {
+			return fmt.Errorf("egress.base_url is required when egress.enabled=true")
+		}
+		u, err := url.Parse(c.Egress.BaseURL)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return fmt.Errorf("egress.base_url 无效: %q", c.Egress.BaseURL)
+		}
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return fmt.Errorf("egress.base_url 仅支持 http/https: %q", c.Egress.BaseURL)
+		}
+		if c.Egress.Listen == c.Listen {
+			return fmt.Errorf("egress.listen 不能与 listen 相同: %s", c.Egress.Listen)
+		}
 	}
 	// 空数组与 null 反序列化后覆盖掉 Default() 的排程值（键缺席才保留），在此补齐。
 	// 空 = 未配置 → 回落默认；「禁用」一律走 *_enabled=false，两者互不混淆。

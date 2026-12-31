@@ -45,6 +45,14 @@
   "cn": {
     "chat_base": ""
   },
+  "egress": {
+    "enabled": false,
+    "listen": ":7864",
+    "base_url": "https://zhenze-huhehaote.cmecloud.cn/tokenplan/v1",
+    "api_key": "",
+    "api_key_env": "WB2A_EGRESS_API_KEY",
+    "header_timeout_seconds": 120
+  },
   "upstream": {
     "timeout_seconds": 120,
     "header_timeout_seconds": 120,
