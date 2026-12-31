@@ -17,36 +17,48 @@
         "claude",
         "go-http-client"
       ],
+      "mappings": [
+        {
+          "name": "artex",
+          "pattern": "^Go-http-client/1\\.1$"
+        },
+        {
+          "name": "ghoul",
+          "pattern": "^Go-http-client/6\\.9$"
+        },
+        {
+          "name": "cobble",
+          "pattern": "^Cobble/0\\.1\\.0$"
+        }
+      ],
       "client_labels": {
-        "artex": "ARTEX"
+        "artex": "artex",
+        "ghoul": "ghoul",
+        "cobble": "cobble"
       }
-    },
-    "cobble": {
-      "enabled": true,
-      "ssh_profile": "example"
-    },
-    "artex": {
-      "enabled": true,
-      "ssh_profile": "example"
     },
     "cc_switch": {
       "enabled": true,
       "ssh_profile": "example",
-      "client_id": "claude",
+      "app_types": [
+        "claude",
+        "dsh"
+      ],
+      "data_sources": [
+        "proxy",
+        "dsh_session"
+      ],
+      "app_type_client_ids": {
+        "claude": "claude",
+        "dsh": "dsh"
+      },
       "client_labels": {
-        "claude": "Claude"
+        "claude": "claude",
+        "dsh": "dsh"
       },
       "provider_since": {
         "wb2api": "2026-12-01"
       }
-    },
-    "deepseek_harness": {
-      "enabled": true,
-      "ssh_profile": "example"
-    },
-    "ghoul": {
-      "enabled": true,
-      "ssh_profile": "example"
     }
   }
 }

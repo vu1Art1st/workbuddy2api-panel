@@ -8,6 +8,7 @@ import argparse
 import concurrent.futures
 import copy
 import datetime as dt
+import fnmatch
 import glob
 import hashlib
 import json
@@ -33,7 +34,40 @@ ua_PAYLOAD_MAX_BYTES = 900000
 ua_STATE_VERSION = 2
 ua_HEAD_SAMPLE_BYTES = 256
 ua_DEFAULT_MAPPINGS: tuple[dict[str, Any], ...] = ({'name': 'codex', 'pattern': '^codex(?:[\\s/_-]|$)'}, {'name': 'claude', 'pattern': '^claude(?:[\\s/_-]|$)'}, {'name': 'curl', 'pattern': '^curl/'}, {'name': 'python-requests', 'pattern': '^python-requests/'}, {'name': 'python-urllib', 'pattern': '^python-urllib/'}, {'name': 'go-http-client', 'pattern': '^go-http-client/'}, {'name': 'node-fetch', 'pattern': '^(?:node-fetch|undici)/'}, {'name': 'axios', 'pattern': '^axios/'}, {'name': 'okhttp', 'pattern': '^okhttp/'}, {'name': 'wget', 'pattern': '^wget/'}, {'name': 'java', 'pattern': '^java/'}, {'name': 'browser', 'pattern': '^(?:mozilla|chrome|crios|firefox|safari|edg|edge)/'})
-ua_DEFAULT_CONFIG: dict[str, Any] = {'hub_url': 'http://127.0.0.1:17321', 'log_glob': str(ua_DEFAULT_LOG_GLOB), 'state_file': str(ua_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'wb2api-ua-gateway', 'hostname': '', 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'exclude_clients': ['codex'], 'legacy_missing_ua_client': 'codex', 'mappings': [], 'client_labels': {'go-http-client': 'ARTEX', 'artex': 'ARTEX'}, 'history_daily_max_days': 370, 'payload_max_bytes': ua_PAYLOAD_MAX_BYTES, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(ua_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 32, 'pricing_concurrency': 6, 'pricing_offline': True}
+ua_DEFAULT_CONFIG: dict[str, Any] = {
+    'hub_url': 'http://127.0.0.1:17321',
+    'log_glob': str(ua_DEFAULT_LOG_GLOB),
+    'state_file': str(ua_DEFAULT_STATE_FILE),
+    'secret_file': '%APPDATA%\\Token Monitor\\credentials.json',
+    'device_id': 'wb2api-ua-gateway',
+    'hostname': '',
+    'interval_seconds': 60,
+    'utc_offset_minutes': 480,
+    'time_zone_name': 'Asia/Shanghai',
+    'exclude_clients': ['codex'],
+    'legacy_missing_ua_client': 'codex',
+    # ARTEX 与 Ghoul 不再使用独立 SSH/DB 采集器，统一按网关请求日志的 UA 归类。
+    'mappings': [
+        {'name': 'artex', 'pattern': '^Go-http-client/1\\.1$'},
+        {'name': 'ghoul', 'pattern': '^Go-http-client/6\\.9$'},
+        {'name': 'cobble', 'pattern': '^Cobble/0\\.1\\.0$'},
+    ],
+    # client_labels 在推送前会把客户端 key 重命名为映射值，Token Monitor 的内置图标和名称
+    # 按规范 id（如 dsh、claude）匹配，因此默认保留原始 id，不要改成显示名。
+    'client_labels': {},
+    'history_daily_max_days': 370,
+    'payload_max_bytes': ua_PAYLOAD_MAX_BYTES,
+    'http_timeout_seconds': 15,
+    'retry_attempts': 5,
+    'pricing_binary': str(ua_DEFAULT_PRICING_BINARY),
+    'pricing_cache_ttl_seconds': 86400,
+    'pricing_failure_cache_ttl_seconds': 300,
+    'pricing_timeout_seconds': 12,
+    'pricing_min_model_tokens': 0,
+    'pricing_max_lookups_per_run': 32,
+    'pricing_concurrency': 6,
+    'pricing_offline': True,
+}
 
 class ua_ConfigError(RuntimeError):
     """Configuration or persisted-state error."""
@@ -306,7 +340,12 @@ def ua_split_token_components(total: int, prompt_tokens: int, completion_tokens:
     return (unclassified, cache_read, output, cache_miss)
 
 def ua_add_record_to_period(period: dict[str, Any], record: dict[str, Any], classifier: ua_UAClassifier) -> tuple[str, str, bool]:
-    (client, excluded) = classifier.classify_record(record)
+    egress = str(record.get('egress') or '').strip()
+    if egress:
+        client = ua_sanitize_client_name(egress) or 'mobile-cloud'
+        excluded = client in classifier.exclude_clients
+    else:
+        (client, excluded) = classifier.classify_record(record)
     prompt = ua_nonnegative_int(record.get('prompt_tokens'))
     completion = ua_nonnegative_int(record.get('completion_tokens'))
     explicit_total = ua_nonnegative_int(record.get('total_tokens'))
@@ -1870,7 +1909,50 @@ cc_DEFAULT_CONFIG_PATH = cc_SCRIPT_DIR / 'cc_switch_token_monitor_exporter.json'
 cc_DEFAULT_STATE_FILE = cc_REPO_ROOT.parent / 'wb2api-panel-windows-amd64' / 'data' / 'cc-switch-token-monitor-state.json'
 cc_DEFAULT_PRICING_BINARY = cc_REPO_ROOT.parent / 'Token Monitor' / 'resources' / 'app.asar.unpacked' / 'node_modules' / '@tokscale' / 'cli-win32-x64-msvc' / 'bin' / 'tokscale.exe'
 cc_STATE_VERSION = 1
-cc_DEFAULT_CONFIG: dict[str, Any] = {'ssh_host': '192.0.2.10', 'ssh_port': 22, 'ssh_user': 'your-user', 'ssh_password': '', 'ssh_password_env': 'CC_SWITCH_SSH_PASSWORD', 'ssh_key_file': '', 'ssh_timeout_seconds': 10, 'remote_db_globs': ['/home/your-user/.cc-switch/cc-switch.db'], 'app_types': ['claude'], 'data_sources': ['proxy'], 'lookback_days': 370, 'max_rows': 50000, 'exclude_provider_names': ['wb2api', 'wb2api-*'], 'unknown_provider_policy': 'exclude', 'client_prefix': 'cc-switch', 'client_id': '', 'provider_since': {}, 'client_labels': {}, 'allow_empty_snapshot': False, 'hub_url': 'http://127.0.0.1:17321', 'state_file': str(cc_DEFAULT_STATE_FILE), 'secret_file': '%APPDATA%\\Token Monitor\\credentials.json', 'device_id': 'local-cc-switch', 'hostname': 'localhost', 'interval_seconds': 60, 'utc_offset_minutes': 480, 'time_zone_name': 'Asia/Shanghai', 'history_daily_max_days': 370, 'payload_max_bytes': 900000, 'http_timeout_seconds': 15, 'retry_attempts': 5, 'pricing_binary': str(cc_DEFAULT_PRICING_BINARY), 'pricing_cache_ttl_seconds': 86400, 'pricing_failure_cache_ttl_seconds': 300, 'pricing_timeout_seconds': 12, 'pricing_min_model_tokens': 0, 'pricing_max_lookups_per_run': 8, 'pricing_concurrency': 6, 'pricing_offline': True}
+cc_DEFAULT_CONFIG: dict[str, Any] = {
+    'ssh_host': '192.0.2.10',
+    'ssh_port': 22,
+    'ssh_user': 'your-user',
+    'ssh_password': '',
+    'ssh_password_env': 'CC_SWITCH_SSH_PASSWORD',
+    'ssh_key_file': '',
+    'ssh_timeout_seconds': 10,
+    'remote_db_globs': ['/home/your-user/.cc-switch/cc-switch.db'],
+    # cc-switch 同时记录 Claude 代理日志与 DSH 会话用量；两者统一从该库采集。
+    'app_types': ['claude', 'dsh'],
+    'data_sources': ['proxy', 'dsh_session'],
+    'lookback_days': 370,
+    'max_rows': 50000,
+    'exclude_provider_names': ['wb2api', 'wb2api-*'],
+    'unknown_provider_policy': 'exclude',
+    'client_prefix': 'cc-switch',
+    'client_id': '',
+    'app_type_client_ids': {'claude': 'claude', 'dsh': 'dsh'},
+    'provider_since': {},
+    # 保持规范客户端 id，Token Monitor 会通过 clientCatalog 显示 "DeepSeek Harness" 并使用 dsh.svg。
+    'client_labels': {},
+    'allow_empty_snapshot': False,
+    'hub_url': 'http://127.0.0.1:17321',
+    'state_file': str(cc_DEFAULT_STATE_FILE),
+    'secret_file': '%APPDATA%\\Token Monitor\\credentials.json',
+    'device_id': 'local-cc-switch',
+    'hostname': 'localhost',
+    'interval_seconds': 60,
+    'utc_offset_minutes': 480,
+    'time_zone_name': 'Asia/Shanghai',
+    'history_daily_max_days': 370,
+    'payload_max_bytes': 900000,
+    'http_timeout_seconds': 15,
+    'retry_attempts': 5,
+    'pricing_binary': str(cc_DEFAULT_PRICING_BINARY),
+    'pricing_cache_ttl_seconds': 86400,
+    'pricing_failure_cache_ttl_seconds': 300,
+    'pricing_timeout_seconds': 12,
+    'pricing_min_model_tokens': 0,
+    'pricing_max_lookups_per_run': 8,
+    'pricing_concurrency': 6,
+    'pricing_offline': True,
+}
 cc_REMOTE_COLLECTOR = '\nimport glob\nimport json\nimport os\nimport sqlite3\nimport sys\nimport time\n\nselection = json.loads(sys.argv[1])\npaths = []\nfor pattern in selection.get("db_globs") or []:\n    paths.extend(sorted(glob.glob(pattern)))\npaths = sorted({path for path in paths if os.path.isfile(path)})\n\napp_types = [str(value) for value in selection.get("app_types") or []]\ndata_sources = [str(value) for value in selection.get("data_sources") or []]\nlookback_days = max(1, int(selection.get("lookback_days") or 370))\nmax_rows = max(1, int(selection.get("max_rows") or 50000))\noffset_minutes = int(selection.get("utc_offset_minutes") or 0)\ncutoff = int(time.time()) - lookback_days * 86400\n\nrows = []\nfiles = []\nerrors = []\nfor path in paths:\n    info = {"path": path, "rows": 0, "bytes": os.path.getsize(path)}\n    try:\n        uri = "file:" + path.replace("?", "%3F").replace("#", "%23") + "?mode=ro"\n        connection = sqlite3.connect(uri, uri=True, timeout=8)\n        connection.row_factory = sqlite3.Row\n        connection.execute("PRAGMA busy_timeout = 8000")\n        tables = {\n            row[0]\n            for row in connection.execute(\n                "SELECT name FROM sqlite_master WHERE type = \'table\'"\n            )\n        }\n        if "proxy_request_logs" not in tables:\n            raise RuntimeError("proxy_request_logs table is missing")\n        columns = {\n            row[1]\n            for row in connection.execute("PRAGMA table_info(proxy_request_logs)")\n        }\n        semantics_expr = (\n            "l.input_token_semantics"\n            if "input_token_semantics" in columns\n            else "0"\n        )\n        provider_join = ""\n        provider_expr = "\'\'"\n        if "providers" in tables:\n            provider_join = (\n                "LEFT JOIN providers p "\n                "ON p.id = l.provider_id AND p.app_type = l.app_type"\n            )\n            provider_expr = "COALESCE(p.name, \'\')"\n\n        filters = ["l.created_at >= ?"]\n        params = [cutoff]\n        if data_sources:\n            filters.append(\n                "l.data_source IN (" + ",".join("?" for _ in data_sources) + ")"\n            )\n            params.extend(data_sources)\n        if app_types:\n            filters.append(\n                "l.app_type IN (" + ",".join("?" for _ in app_types) + ")"\n            )\n            params.extend(app_types)\n\n        modifier = f"{offset_minutes:+d} minutes"\n        query = f\'\'\'\n            SELECT date(l.created_at, \'unixepoch\', ?) AS day,\n                   l.app_type,\n                   l.provider_id,\n                   {provider_expr} AS provider_name,\n                   COALESCE(l.model, \'\') AS model,\n                   {semantics_expr} AS input_token_semantics,\n                   COUNT(*) AS request_count,\n                   COALESCE(SUM(l.input_tokens), 0) AS input_tokens,\n                   COALESCE(SUM(l.output_tokens), 0) AS output_tokens,\n                   COALESCE(SUM(l.cache_read_tokens), 0) AS cache_read_tokens,\n                   COALESCE(SUM(l.cache_creation_tokens), 0) AS cache_creation_tokens,\n                   COALESCE(SUM(l.latency_ms), 0) AS latency_ms,\n                   MAX(l.created_at) AS last_created_at\n            FROM proxy_request_logs l\n            {provider_join}\n            WHERE {\' AND \'.join(filters)}\n            GROUP BY day, l.app_type, l.provider_id, provider_name,\n                     l.model, input_token_semantics\n            ORDER BY day, l.app_type, provider_name, l.model\n            LIMIT ?\n        \'\'\'\n        query_params = [modifier] + params + [max_rows]\n        for row in connection.execute(query, query_params):\n            item = dict(row)\n            item["db_path"] = path\n            rows.append(item)\n            info["rows"] += 1\n    except Exception as exc:\n        errors.append({"path": path, "error": str(exc)})\n    finally:\n        try:\n            connection.close()\n        except Exception:\n            pass\n    files.append(info)\n\nprint(json.dumps({"rows": rows, "files": files, "errors": errors}, ensure_ascii=True))\n'
 
 class cc_ConfigError(RuntimeError):
@@ -2026,6 +2108,14 @@ def cc_load_config(args: argparse.Namespace) -> dict[str, Any]:
     if not isinstance(config.get('client_labels'), dict):
         raise cc_ConfigError('client_labels must be a JSON object')
     config['client_labels'] = {str(key).strip(): str(value).strip() for (key, value) in config['client_labels'].items() if str(key).strip() and str(value).strip()}
+    app_type_client_ids = config.get('app_type_client_ids') or {}
+    if not isinstance(app_type_client_ids, dict):
+        raise cc_ConfigError('app_type_client_ids must be a JSON object')
+    config['app_type_client_ids'] = {
+        tm.sanitize_client_name(key): tm.sanitize_client_name(value)
+        for (key, value) in app_type_client_ids.items()
+        if tm.sanitize_client_name(key) and tm.sanitize_client_name(value)
+    }
     config['allow_empty_snapshot'] = bool(config.get('allow_empty_snapshot'))
     config['verbose'] = bool(args.verbose)
     return config
@@ -2063,6 +2153,9 @@ def cc_client_for_row(row: dict[str, Any], config: dict[str, Any]) -> str:
     if config.get('client_id'):
         return str(config['client_id'])
     app_type = tm.sanitize_client_name(row.get('app_type')) or 'unknown'
+    mapped = (config.get('app_type_client_ids') or {}).get(app_type)
+    if mapped:
+        return str(mapped)
     provider = tm.sanitize_client_name(row.get('provider_name'))
     provider_id = tm.sanitize_client_name(str(row.get('provider_id') or '')[:8])
     suffix = provider or provider_id or 'unknown'
@@ -3158,8 +3251,11 @@ ghoul_DEFAULT_CONFIG: dict[str, Any] = {
     'gateway_enabled': True,
     'gateway_log_glob': str(ghoul_REPO_ROOT / 'data' / 'request-logs' / 'requests-*.jsonl'),
     'gateway_client_ips': ['10.28.0.131'],
-    'gateway_user_agents': ['Go-http-client/1.1'],
-    'gateway_models': ['cn:hy4flash-free'],
+    # Ghoul uses Go-http-client/6.9; ARTEX keeps Go-http-client/1.1.
+    'gateway_user_agents': ['Go-http-client/6.9'],
+    # Empty = collect every model used by the matched Ghoul client, so model
+    # switches (cn:hy4flash-free -> hy4.1-flash -> ...) never drop usage.
+    'gateway_models': [],
     'gateway_client_id': 'ghoul-test',
     'client_labels': {
         'ghoul': 'Ghoul',
@@ -3451,6 +3547,37 @@ def ghoul_normalize_model(value: Any) -> str:
     return str(value or '').strip().lower() or 'unknown'
 
 
+def ghoul_compile_gateway_model_filters(
+    values: Iterable[Any],
+) -> list[tuple[str, bool]]:
+    filters: list[tuple[str, bool]] = []
+    for value in values:
+        pattern = str(value or '').strip().lower()
+        if not pattern:
+            continue
+        # A pattern without a realm prefix matches the model name after
+        # "cn:"/"global:"; an explicit prefix restricts the match to that realm.
+        filters.append((pattern, ':' in pattern))
+    return filters
+
+
+def ghoul_gateway_model_matches(
+    model: Any,
+    filters: list[tuple[str, bool]],
+) -> bool:
+    if not filters:
+        return True
+    name = str(model or '').strip().lower()
+    if not name:
+        return False
+    base = name.split(':', 1)[1] if ':' in name else name
+    for (pattern, has_realm) in filters:
+        target = name if has_realm else base
+        if fnmatch.fnmatchcase(target, pattern):
+            return True
+    return False
+
+
 def ghoul_add_record(
     period: dict[str, Any],
     row: dict[str, Any],
@@ -3605,10 +3732,9 @@ def ghoul_gateway_days(
         return ({}, stats)
     client_ips = {str(value) for value in config.get('gateway_client_ips') or []}
     user_agents = {str(value) for value in config.get('gateway_user_agents') or []}
-    models = {
-        str(value).strip().lower()
-        for value in config.get('gateway_models') or []
-    }
+    model_filters = ghoul_compile_gateway_model_filters(
+        config.get('gateway_models') or []
+    )
     client = str(config.get('gateway_client_id') or 'ghoul-test')
     offset = int(config['utc_offset_minutes'])
     days: dict[str, dict[str, Any]] = {}
@@ -3642,7 +3768,7 @@ def ghoul_gateway_days(
                 if (
                     client_ip not in client_ips
                     or user_agent not in user_agents
-                    or model.lower() not in models
+                    or not ghoul_gateway_model_matches(model, model_filters)
                 ):
                     continue
                 stats['matched'] += 1
@@ -4083,20 +4209,12 @@ sshmod = SimpleNamespace(
 
 SOURCE_PREFIX = {
     "wb2api": "ua_",
-    "cobble": "cobble_",
-    "artex": "artex_",
     "cc_switch": "cc_",
-    "deepseek_harness": "dsh_",
-    "ghoul": "ghoul_",
 }
 
 SOURCE_LABELS = {
     "wb2api": "wb2api",
-    "cobble": "Cobble",
-    "artex": "ARTEX",
     "cc_switch": "cc-switch",
-    "deepseek_harness": "DeepSeek Harness",
-    "ghoul": "Ghoul",
 }
 
 UNIFIED_DEFAULT_CONFIG = {
@@ -4115,28 +4233,8 @@ UNIFIED_DEFAULT_CONFIG = {
             **copy.deepcopy(ua_DEFAULT_CONFIG),
             "enabled": True,
         },
-        "cobble": {
-            **copy.deepcopy(cobble_DEFAULT_CONFIG),
-            "enabled": True,
-            "ssh_profile": "example",
-        },
-        "artex": {
-            **copy.deepcopy(artex_DEFAULT_CONFIG),
-            "enabled": True,
-            "ssh_profile": "example",
-        },
         "cc_switch": {
             **copy.deepcopy(cc_DEFAULT_CONFIG),
-            "enabled": True,
-            "ssh_profile": "example",
-        },
-        "deepseek_harness": {
-            **copy.deepcopy(dsh_DEFAULT_CONFIG),
-            "enabled": True,
-            "ssh_profile": "example",
-        },
-        "ghoul": {
-            **copy.deepcopy(ghoul_DEFAULT_CONFIG),
             "enabled": True,
             "ssh_profile": "example",
         },

@@ -39,6 +39,16 @@ DEFAULT_DEVICE_MAPPINGS = {
         "go-http-client": "ARTEX",
         "artex": "ARTEX",
     },
+    "kali-cc-switch": {
+        "deepseek-harness": "dsh",
+        "deepseekharness": "dsh",
+        "dsh": "dsh",
+    },
+    "local-cc-switch": {
+        "deepseek-harness": "dsh",
+        "deepseekharness": "dsh",
+        "dsh": "dsh",
+    },
     "artex-mobile-cloud": {
         "artex-mobile": "ARTEX",
         "artex": "ARTEX",
