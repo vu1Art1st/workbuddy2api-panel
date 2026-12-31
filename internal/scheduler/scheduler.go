@@ -7,6 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,9 +25,11 @@ var (
 	// 维护类接口的上游限流按 IP/账号生效：签到后立即查余额、多个账号同一秒
 	// 查余额或刷新 token，都实测会得到 HTTP 429。低频任务宁可慢几秒，也不要
 	// 在整点制造突发。
-	checkinBalanceGap     = 1050 * time.Millisecond
-	keepaliveAccountGap   = 1050 * time.Millisecond
-	balanceRefreshStagger = 800 * time.Millisecond
+	checkinBalanceGap      = 1050 * time.Millisecond
+	checkinAccountDelayMin = envSecondsDuration("WB2A_CHECKIN_DELAY_MIN_SECONDS", 5*time.Second)
+	checkinAccountDelayMax = envSecondsDuration("WB2A_CHECKIN_DELAY_MAX_SECONDS", 15*time.Second)
+	keepaliveAccountGap    = 1050 * time.Millisecond
+	balanceRefreshStagger  = 800 * time.Millisecond
 
 	// 活跃上报是异步落账：立即回读 streak 会读到上报前/前一日的旧值。
 	// 任务中心的同类接口实测通常 5-8 秒后刷新，这里用 5 次、每次 3 秒的有界
@@ -31,6 +37,41 @@ var (
 	activityStreakPollAttempts = 5
 	activityStreakPollGap      = 3 * time.Second
 )
+
+// envSecondsDuration 读取秒级环境变量；非法值回落默认，范围钳制到 0–600s。
+func envSecondsDuration(name string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return fallback
+	}
+	if n > 600 {
+		n = 600
+	}
+	return time.Duration(n) * time.Second
+}
+
+// checkinAccountGap 返回相邻两次真实签到请求之间的随机间隔。
+// 默认 5–15 秒，避免多账号在整点集中形成明显的批量行为聚类。
+func checkinAccountGap() time.Duration {
+	lo, hi := checkinAccountDelayMin, checkinAccountDelayMax
+	if lo < 0 {
+		lo = 0
+	}
+	if hi < lo {
+		hi = lo
+	}
+	if hi <= 0 {
+		return 0
+	}
+	if lo == hi {
+		return lo
+	}
+	return lo + time.Duration(rand.Int64N(int64(hi-lo)+1))
+}
 
 // Config 调度器依赖。
 //
@@ -497,6 +538,7 @@ func (s *Scheduler) RunCheckinNow() {
 	expiringSoon := s.ExpiringSoonWindow()
 	includeDisabled := s.includeDisabledInTasks()
 	didCheckin := false
+	checkinRequests := 0
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
 			continue
@@ -505,12 +547,9 @@ func (s *Scheduler) RunCheckinNow() {
 		if a == nil || a.RefreshTokenValue() == "" {
 			continue
 		}
-		// D4 门控：realm=global 账号无签到体系，直接跳过（不发起任何上游调用，避免风控）。
-		// 经 auth.Realm() 统一判定：逃生门（global.enabled=false）下 global 账号被降级为 cn、
-		// 按 CN 处理——这是逃生门的刻意语义（纯 CN 部署锁死一切 global），与引用处一致。
-		if a.IsGlobal() {
-			continue
-		}
+		// 签到对 CN 与 global 都执行：2026-12-16 官方 WorkBuddy AI 5.12.5 国际版抓包确认
+		// POST /v2/billing/meter/daily-checkin 返回 200 code=0（+25 积分）。旅行/开学季/夜猫
+		// 仍由各自循环按 realm 过滤，不在此处放行。
 		// 企业版无签到体系：上游对 POST /v2/billing/meter/daily-checkin 直接
 		// 400 code 10001「企业账号不支持该操作」。跳过签到，但**不 continue**——
 		// 下方余额查询照常跑（企业额度走 get-enterprise-user-usage 口径，且是
@@ -520,6 +559,12 @@ func (s *Scheduler) RunCheckinNow() {
 				log.Printf("checkin %s: skip (success already logged today)", logfmt.Label(st.UID, st.Nickname))
 				continue
 			}
+			if checkinRequests > 0 {
+				if gap := checkinAccountGap(); gap > 0 {
+					time.Sleep(gap)
+				}
+			}
+			checkinRequests++
 			if err := s.cfg.Upstream.DailyCheckin(a); err != nil {
 				// "今天已签到"是幂等成功（上游对重复签到返回 code!=0），不再当失败打 error 行。
 				if upstream.IsAlreadyCheckin(err) {

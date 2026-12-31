@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -619,33 +620,71 @@ func TestRunActivityNowGlobalErrorDoesNotSkipCN(t *testing.T) {
 	}
 }
 
-// TestCheckinStillSkipsGlobal 回归护栏：本次只放开活跃上报，签到仍跳过 global
-// （上游 a190252 明确「checkin/travel 门控不动」）。误删该 gate 会让国际版去打
-// CN 专属签到端点。
-func TestCheckinStillSkipsGlobal(t *testing.T) {
+// TestRunCheckinNowChecksInGlobalAndRefreshesCredits 国际版个人账号参与每日签到：
+// POST /v2/billing/meter/daily-checkin 成功后再刷新余额，且全部请求走 global base。
+func TestRunCheckinNowChecksInGlobalAndRefreshesCredits(t *testing.T) {
 	withGlobalSwitch(t)
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.Write([]byte(`{"code":0,"data":{}}`))
+	var globalHits, cnHits atomic.Int32
+	var mu sync.Mutex
+	var checkinPath, resourcePath string
+	globalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		globalHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/billing/meter/daily-checkin":
+			mu.Lock()
+			checkinPath = r.URL.Path
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{"credit":25}}`))
+		case "/billing/meter/get-user-resource":
+			mu.Lock()
+			resourcePath = r.URL.Path
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"code":0,"data":{"Response":{"Data":{"Accounts":[
+				{"CycleCapacitySize":1000,"CycleCapacityRemain":100,"CycleCapacityUsed":0}
+			]}}}}`))
+		default:
+			http.Error(w, "unexpected global path: "+r.URL.Path, http.StatusNotFound)
+		}
 	}))
-	defer srv.Close()
+	defer globalSrv.Close()
+	cnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cnHits.Add(1)
+		http.Error(w, "CN endpoint should not be called", http.StatusInternalServerError)
+	}))
+	defer cnSrv.Close()
 
 	p := pool.New("")
 	p.Add(globalAccount(t, "g1"))
 	up := &upstream.Client{
-		HTTP:              srv.Client(),
+		HTTP:              globalSrv.Client(),
 		GlobalEnabled:     true,
-		ChatBaseCN:        srv.URL,
-		BillingBaseCN:     srv.URL,
-		ChatBaseGlobal:    srv.URL,
-		BillingBaseGlobal: srv.URL,
+		ChatBaseCN:        cnSrv.URL,
+		BillingBaseCN:     cnSrv.URL,
+		ChatBaseGlobal:    globalSrv.URL,
+		BillingBaseGlobal: globalSrv.URL,
 	}
 	s := New(Config{Pool: p, Upstream: up})
 
 	s.RunCheckinNow()
 
-	if n := hits.Load(); n != 0 {
-		t.Errorf("checkin global 上游调用=%d want 0（签到仍应跳过 global）", n)
+	mu.Lock()
+	gotCheckinPath, gotResourcePath := checkinPath, resourcePath
+	mu.Unlock()
+	if gotCheckinPath != "/v2/billing/meter/daily-checkin" {
+		t.Errorf("global checkin path=%q want /v2/billing/meter/daily-checkin", gotCheckinPath)
+	}
+	if gotResourcePath != "/billing/meter/get-user-resource" {
+		t.Errorf("global resource path=%q want /billing/meter/get-user-resource", gotResourcePath)
+	}
+	if n := cnHits.Load(); n != 0 {
+		t.Errorf("CN upstream hits=%d want 0（global 账号必须走 global base）", n)
+	}
+	if n := globalHits.Load(); n != 2 {
+		t.Errorf("global upstream hits=%d want 2（签到 + 余额查询）", n)
+	}
+	st, ok := p.Status("g1")
+	if !ok || !st.CheckinDone || st.Credits != 100 {
+		t.Errorf("status=%+v ok=%v want CheckinDone credits=100", st, ok)
 	}
 }

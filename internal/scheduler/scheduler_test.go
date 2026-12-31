@@ -22,11 +22,31 @@ func TestMain(m *testing.M) {
 	// 单元测试不验证真实等待，避免每个维护类用例累计数秒；专门的异步
 	// streak 用例会在自身范围内恢复轮询次数。
 	checkinBalanceGap = 0
+	checkinAccountDelayMin = 0
+	checkinAccountDelayMax = 0
 	keepaliveAccountGap = 0
 	balanceRefreshStagger = 0
 	activityStreakPollAttempts = 1
 	activityStreakPollGap = 0
 	os.Exit(m.Run())
+}
+
+func TestCheckinAccountGapHonorsBounds(t *testing.T) {
+	oldMin, oldMax := checkinAccountDelayMin, checkinAccountDelayMax
+	t.Cleanup(func() {
+		checkinAccountDelayMin, checkinAccountDelayMax = oldMin, oldMax
+	})
+
+	checkinAccountDelayMin, checkinAccountDelayMax = 2*time.Second, 2*time.Second
+	if got := checkinAccountGap(); got != 2*time.Second {
+		t.Fatalf("fixed gap=%v want 2s", got)
+	}
+	checkinAccountDelayMin, checkinAccountDelayMax = time.Second, 3*time.Second
+	for i := 0; i < 100; i++ {
+		if got := checkinAccountGap(); got < time.Second || got > 3*time.Second {
+			t.Fatalf("gap=%v out of [1s,3s]", got)
+		}
+	}
 }
 
 func clearTaskDone(s *Scheduler) {
